@@ -1,0 +1,39 @@
+{
+  "paths_evaluated": [
+    "mpls",
+    "5g",
+    "inet"
+  ],
+  "total_paths": 3,
+  "successful_paths": 3,
+  "aggregate_metrics": {
+    "accuracy_mean": 0.9941896681936703,
+    "accuracy_std": 0.00714604301048259,
+    "accuracy_min": 0.9841235715348868,
+    "accuracy_max": 1.0,
+    "precision_mean": 0.6104771909052404,
+    "precision_std": 0.43172254039343116,
+    "precision_min": 0.0,
+    "precision_max": 0.9237611181702668,
+    "recall_mean": 0.46780716379165455,
+    "recall_std": 0.3908064084800443,
+    "recall_min": 0.0,
+    "recall_max": 0.9565868263473054,
+    "f1_mean": 0.5112688938754576,
+    "f1_std": 0.3856895581580953,
+    "f1_min": 0.0,
+    "f1_max": 0.9314868804664723,
+    "specificity_mean": 0.9992977702738269,
+    "specificity_std": 0.0004973100478194609,
+    "specificity_min": 0.9989130253014264,
+    "specificity_max": 1.0,
+    "auc_roc_mean": 0.6522851555267593,
+    "auc_roc_std": 0.4615523434609884,
+    "auc_roc_min": 0.0,
+    "auc_roc_max": 0.9993778058692228,
+    "log_loss_mean": 0.7194026674068651,
+    "log_loss_std": 0.25171490577105465,
+    "log_loss_min": 0.3703203270535983,
+    "log_loss_max": 0.9543320021615918
+  }
+}

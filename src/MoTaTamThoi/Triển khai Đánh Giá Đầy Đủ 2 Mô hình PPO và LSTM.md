@@ -56,15 +56,25 @@ def evaluate_congestion_detection(predictor, test_data, threshold=0.85):
 
 **Test Results**: 18/18 PASSED (`tests/test_lstm_classification_metrics.py`)
 
-### Phase 3: Unified Evaluation CLI ⏳ **TIẾP THEO**
-**File**: `ai_engine/evaluate_all.py` (NEW)
+### Phase 3: Unified Evaluation CLI ✅ **HOÀN THÀNH (11/12/2026)**
+**File**: `ai_engine/evaluate_all.py` (NEW, 650+ lines)
 
 ```python
 # Single entry point:
 python -m ai_engine.evaluate_all --model-type ppo --output results/ppo_classification.json
 python -m ai_engine.evaluate_all --model-type lstm --path mpls --output results/lstm_classification.json
 python -m ai_engine.evaluate_all --model-type both --output-dir results/
+python -m ai_engine.evaluate_all --model-type lstm --path all --output-dir results/eval_20261211
 ```
+
+**Features implemented:**
+- Single entry point for both PPO and LSTM evaluation
+- `--model-type ppo/lstm/both`: select model(s) to evaluate
+- `--path mpls/5g/inet/all`: select WAN path(s) for LSTM (batch evaluation with `--path all`)
+- `--output` / `--output-dir`: flexible output options
+- Standardized JSON output format for both models
+- Aggregate summary for LSTM batch evaluation (mean, std, min, max per metric)
+- Auto-load model artifacts (PPO .zip, LSTM .pt + .pkl)
 
 ### Phase 4: Update Existing Evaluation Scripts
 - `ai_engine/ppo_agent/evaluate.py`: Import and call classification metrics after Table 6/8 (Phase 1 ✅)
@@ -78,7 +88,7 @@ python -m ai_engine.evaluate_all --model-type both --output-dir results/
 | `ai_engine/proactive/metrics_classification.py` | NEW | Core LSTM binary classification metrics | ✅ **DONE** |
 | `ai_engine/ppo_agent/evaluate.py` | MODIFY | Integrate classification metrics into `SDNEvaluator` | ✅ **DONE (Phase 1)** |
 | `ai_engine/proactive/lstm_model.py` | MODIFY | Add congestion detection evaluation | ✅ **DONE (Phase 2)** |
-| `ai_engine/evaluate_all.py` | NEW | Unified CLI for both models | ⏳ **NEXT** |
+| `ai_engine/evaluate_all.py` | NEW | Unified CLI for both models | ✅ **DONE** |
 | `tests/test_ppo_classification_metrics.py` | NEW | Unit tests for PPO metrics | ✅ **DONE** |
 | `tests/test_lstm_classification_metrics.py` | NEW | Unit tests for LSTM metrics | ✅ **DONE** |
 
@@ -149,16 +159,17 @@ cat results/eval_*/lstm_classification.json | jq '.binary_metrics | {accuracy, p
 |-------|--------|--------------|------------------|
 | **Phase 1: PPO Classification Metrics** | ✅ **DONE** | 16/16 PASSED | `metrics_classification.py`, 16 tests, SDNEvaluator integration |
 | **Phase 2: LSTM Binary Classification** | ✅ **DONE** | 18/18 PASSED | `metrics_classification.py`, 18 tests, LSTMTrainer.evaluate_classification(), CLI flags |
-| **Phase 3: Unified Evaluation CLI** | ⏳ **NEXT** | - | `evaluate_all.py` |
+| **Phase 3: Unified Evaluation CLI** | ✅ **DONE** | Verified manually | `evaluate_all.py`, batch evaluation, standardized JSON |
 | **Phase 4: Update Existing Scripts** | ✅ **DONE (P1+P2)** | - | Both evaluators updated |
 
 **Full Test Suite**: 152/152 PASSED (Phase 1 + Phase 2 + existing tests)
 
 ---
 
-## Next Steps (Phase 3)
+## Next Steps (Post Phase 3)
 
-1. Tạo `ai_engine/evaluate_all.py` với CLI thống nhất
-2. Hỗ trợ batch evaluation nhiều đường WAN (mpls, 5g, inet)
-3. Output JSON format chuẩn cho self-healing pipeline
-4. Integrate với existing evaluation scripts
+1. Tạo `action_executor.py` cho PPO live inference (`ai_engine/online/action_executor.py`)
+2. Cập nhật `check_phase9/10.py` cho 3 WAN paths
+3. Chạy Mininet Phase 10 live test
+4. Ablation study Transfer Learning script
+5. TCN / Attention architecture cho 5G (nếu cần)

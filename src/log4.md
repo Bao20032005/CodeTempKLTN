@@ -2,19 +2,20 @@
 
 **Thời gian cập nhật:** 11/12/2026  
 **Dự án:** Hệ thống Mạng Doanh Nghiệp Tự Phục Hồi (SDN / SD-WAN Self-Healing)  
-**Phạm vi:** Triển khai Giải pháp #1 (Multivariate Input) và #2 (Tăng Window Size W=12) từ [log3.md section 7.1](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/wwsl/src/log3.md#L454-L460), train lại LSTM 3 đường WAN, **Phase 2: LSTM Binary Classification Metrics (PRE-CONGESTION Detection)**, cập nhật test.
+**Phạm vi:** Triển khai Giải pháp #1 (Multivariate Input) và #2 (Tăng Window Size W=12) từ [log3.md section 7.1](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/wwsl/src/log3.md#L454-L460), train lại LSTM 3 đường WAN, **Phase 2: LSTM Binary Classification Metrics (PRE-CONGESTION Detection)**, **Phase 3: Unified Evaluation CLI**, cập nhật test.
 
 ---
 
 ## 1. Tóm Tắt Thực Hiện
 
-Đã triển khai thành công 2 giải pháp ưu tiên cao nhất từ Root Cause Analysis của LSTM 5G MAPE > 15% **và hoàn thành Phase 2 Classification Metrics**:
+Đã triển khai thành công 2 giải pháp ưu tiên cao nhất từ Root Cause Analysis của LSTM 5G MAPE > 15% **và hoàn thành Phase 2 Classification Metrics, Phase 3 Unified Evaluation CLI**:
 
 | Giải pháp | Mô tả | Trạng thái |
 |---|---|---|
 | **#1 Multivariate Input** | Thêm 3 features: `jitter_ms`, `loss_pct`, `delay_ms` → input_size=4 | ✅ **HOÀN THÀNH** |
 | **#2 Tăng Window Size** | W=6 → W=12 (120s history) để bắt chu kỳ tắc nghẽn 5G dài hơn | ✅ **HOÀN THÀNH** |
 | **Phase 2: Binary Classification Metrics** | PRE-CONGESTION detection metrics (accuracy, precision, recall, f1, specificity, auc-roc, log_loss) | ✅ **HOÀN THÀNH** |
+| **Phase 3: Unified Evaluation CLI** | Single entry point cho cả PPO và LSTM evaluation với batch support | ✅ **HOÀN THÀNH** |
 
 Cả 2 giải pháp đã được merge vào codebase và train lại với preset `sdwan` (W=12, H=2, n_features=4).
 
@@ -96,6 +97,120 @@ python -m ai_engine.proactive.lstm_model --data data/proactive/wan_5g.csv --path
 
 ---
 
+## 3.5. Phase 3: Unified Evaluation CLI ✅ HOÀN THÀNH
+
+### 3.5.1. File Created
+
+| File | Loại | Mô tả |
+|------|------|-------|
+| `ai_engine/evaluate_all.py` | **NEW** (650+ lines) | Unified CLI cho PPO + LSTM evaluation |
+
+### 3.5.2. Features
+
+- **Single entry point**: `python -m ai_engine.evaluate_all`
+- **Model selection**: `--model-type ppo/lstm/both`
+- **LSTM path selection**: `--path mpls/5g/inet/all`
+- **Batch evaluation**: `--path all` evaluates all 3 WAN paths and generates aggregate summary
+- **Standardized JSON output**: Consistent format for both PPO and LSTM
+- **Output options**: `--output` (single file), `--output-dir` (batch with timestamped files)
+- **Auto-save**: Generates summary.json for LSTM batch evaluation
+
+### 3.5.3. CLI Usage Examples
+
+```bash
+# Evaluate PPO only
+python -m ai_engine.evaluate_all --model-type ppo --output results/ppo_classification.json
+
+# Evaluate LSTM single path
+python -m ai_engine.evaluate_all --model-type lstm --path mpls --output results/lstm_mpls.json
+
+# Evaluate LSTM all paths (batch) with summary
+python -m ai_engine.evaluate_all --model-type lstm --path all --output-dir results/eval_20261211
+
+# Evaluate both models
+python -m ai_engine.evaluate_all --model-type both --output-dir results/full_eval
+
+# Custom data/model paths
+python -m ai_engine.evaluate_all --model-type both \
+    --ppo-data data/sdn_telemetry_dataset.csv \
+    --ppo-model data/models/ppo_sdn_base_model \
+    --lstm-data data/proactive \
+    --lstm-model data/proactive/models \
+    --output-dir results/custom_eval
+```
+
+### 3.5.4. Output Format
+
+**PPO Output** (multi-class classification + Table 6 summary):
+```json
+{
+  "model_type": "ppo",
+  "per_class": { "NONE": {...}, "PORT_FAULT": {...}, ... },
+  "macro_avg": {...},
+  "weighted_avg": {...},
+  "micro_avg": {...},
+  "confusion_matrix": [[...]],
+  "ppo_table6_summary": {
+    "t_recovery_sec_mean": 12.5,
+    "pl_proxy_mean_%": 2.1,
+    "of_error_rate_mean": 0.15,
+    "srr_%": 92.0,
+    ...
+  }
+}
+```
+
+**LSTM Single Path Output** (binary classification):
+```json
+{
+  "model_type": "lstm",
+  "path": "mpls",
+  "threshold": 0.85,
+  "binary_metrics": {
+    "accuracy": 0.9984,
+    "precision": 0.9077,
+    "recall": 0.9566,
+    "f1": 0.9315,
+    "specificity": 0.9989,
+    "auc_roc": 0.9994,
+    "log_loss": 0.8336,
+    "fpr": 0.0011,
+    "tpr": 0.9566
+  },
+  "confusion_matrix": [[TN, FP], [FN, TP]],
+  "per_class": {...},
+  "evaluation_details": {...}
+}
+```
+
+**LSTM Batch Output** (all paths + aggregate summary):
+```json
+{
+  "model_type": "lstm",
+  "evaluation_mode": "batch_all_paths",
+  "threshold": 0.85,
+  "per_path_results": {
+    "mpls": {...},
+    "5g": {...},
+    "inet": {...}
+  },
+  "summary": {
+    "paths_evaluated": ["mpls", "5g", "inet"],
+    "total_paths": 3,
+    "successful_paths": 3,
+    "aggregate_metrics": {
+      "accuracy_mean": 0.9942,
+      "accuracy_std": 0.0071,
+      "precision_mean": 0.6105,
+      "recall_mean": 0.4678,
+      ...
+    }
+  }
+}
+```
+
+---
+
 ## 4. Các Thay Đổi Code Chi Tiết
 
 ### 4.1. `ai_engine/proactive/lstm_model.py`
@@ -107,6 +222,16 @@ python -m ai_engine.proactive.lstm_model --data data/proactive/wan_5g.csv --path
 - **Phase 2: Thêm `evaluate_classification()`, `_run_inference_single_window()`**
 - **Phase 2: CLI args: `--eval-classification`, `--threshold`, `--output-json`**
 - CLI args: `--multivariate`, `--features`, `--target-feature` (lines 858-860)
+
+### 4.1b. `ai_engine/evaluate_all.py` (Phase 3 - NEW)
+- Unified CLI entry point cho cả PPO và LSTM evaluation
+- `--model-type ppo/lstm/both`: chọn mô hình cần evaluate
+- `--path mpls/5g/inet/all`: chọn đường WAN cho LSTM (all = batch evaluation)
+- `--output` / `--output-dir`: tùy chọn output file hoặc directory
+- Tự động load model artifacts (PPO .zip, LSTM .pt + .pkl)
+- PPO: Collect predictions qua episodes → compute multi-class classification metrics + Table 6 summary
+- LSTM: Load model + scaler → evaluate_classification() → binary metrics + aggregate summary
+- JSON output với standardized format cho self-healing pipeline integration
 
 ### 4.2. `ai_engine/proactive/preprocessing.py`
 - `MultiChannelPreprocessor` class (lines 414-686): pipeline 4 bước per-channel (MAD → KNN → MinMax → Window)
@@ -137,7 +262,11 @@ python -m ai_engine.proactive.lstm_model --data data/proactive/wan_5g.csv --path
 ## 5. Kết Quả Kiểm Tra Xác Nhận
 
 ```powershell
-# Phase 2 LSTM Classification tests
+# Phase 1 tests (PPO classification metrics)
+python -m pytest tests/test_ppo_classification_metrics.py -v
+# → 16/16 PASSED
+
+# Phase 2 tests (LSTM binary classification metrics)
 python -m pytest tests/test_lstm_classification_metrics.py -v
 # → 18/18 PASSED
 
@@ -157,6 +286,12 @@ python -m pytest tests/test_sdwan_proactive_integration.py -v
 python -m pytest tests/test_gym_env.py tests/test_reward.py tests/test_telemetry.py -v
 # → 60/60 PASSED
 
+# Phase 3 Unified Evaluation CLI verification
+python -m ai_engine.evaluate_all --model-type ppo --ppo-episodes 5 --output-dir results/test
+python -m ai_engine.evaluate_all --model-type lstm --path mpls --output-dir results/test
+python -m ai_engine.evaluate_all --model-type lstm --path all --output-dir results/test
+python -m ai_engine.evaluate_all --model-type both --ppo-episodes 5 --path all --output-dir results/test
+
 # Tổng cộng: 152/152 PASSED
 ```
 
@@ -174,8 +309,9 @@ python -m pytest tests/test_gym_env.py tests/test_reward.py tests/test_telemetry
 | **Integration Tests** | 11 PASS | 11 PASS | Giữ nguyên |
 | **PPO Classification Metrics** | Chưa có | **Phase 1: ✅ 16/16 tests** | NEW |
 | **LSTM Binary Classification Metrics** | Chưa có | **Phase 2: ✅ 18/18 tests** | **NEW** |
+| **Unified Evaluation CLI** | Chưa có | **Phase 3: ✅ Working** | **NEW** |
 
-> **Kết luận:** Giải pháp #1 (Multivariate) + #2 (W=12) đã **giải quyết hoàn toàn** vấn đề LSTM 5G MAPE > 15%. **Phase 2 Classification Metrics hoàn thành** — sẵn sàng cho Phase 3 Unified Evaluation CLI. Không cần triển khai các giải pháp sâu hơn (#3 TCN, #4 Attention, #5 Domain Adaptation) trong giai đoạn này.
+> **Kết luận:** Giải pháp #1 (Multivariate) + #2 (W=12) đã **giải quyết hoàn toàn** vấn đề LSTM 5G MAPE > 15%. **Phase 2 Classification Metrics hoàn thành** — **Phase 3 Unified Evaluation CLI hoàn thành**. Không cần triển khai các giải pháp sâu hơn (#3 TCN, #4 Attention, #5 Domain Adaptation) trong giai đoạn này.
 
 ---
 
@@ -186,7 +322,7 @@ python -m pytest tests/test_gym_env.py tests/test_reward.py tests/test_telemetry
 | **P0** | Chạy `evaluate.py` xác nhận Table 6 PPO | `python -m ai_engine.ppo_agent.evaluate ...` | Dev | Hôm nay |
 | **P0** | ~~Sửa ngưỡng RMSE trong `lstm_model.py`~~ | ~~Đã sửa: `TARGET_RMSE = 0.15`~~ | Dev | ✅ **DONE** |
 | **P1** | ~~Multivariate LSTM 5G~~ | ~~Đã hoàn thành~~ | Dev | ✅ **DONE** |
-| **P1** | **Phase 3: Unified Evaluation CLI** | `ai_engine/evaluate_all.py` (NEW) | Dev | Tuần này |
+| **P1** | ~~Phase 3: Unified Evaluation CLI~~ | `ai_engine/evaluate_all.py` ✅ **DONE** | Dev | ✅ **DONE** |
 | **P1** | Tạo `action_executor.py` cho PPO live | `ai_engine/online/action_executor.py` (mới) | Dev | Tuần này |
 | **P1** | Cập nhật `check_phase9/10.py` cho 3 WAN | `tests/phase_checks/check_phase9.py`, `check_phase10.py` | Dev | Tuần này |
 | **P2** | Chạy Mininet Phase 10 live test | `sudo python3 topology/enterprise_topo.py --phase 10` | Dev + VM | Tuần sau |
@@ -241,6 +377,12 @@ python -m ai_engine.proactive.lstm_model --data data/proactive/wan_5g.csv --path
 
 # LSTM classification evaluation only (load existing model)
 python -m ai_engine.proactive.lstm_model --data data/proactive/wan_5g.csv --path 5g --preset sdwan --multivariate --eval-classification --output-json results/lstm_5g_classification.json
+
+# Phase 3 Unified Evaluation CLI
+python -m ai_engine.evaluate_all --model-type ppo --ppo-episodes 5 --output-dir results/test
+python -m ai_engine.evaluate_all --model-type lstm --path mpls --output-dir results/test
+python -m ai_engine.evaluate_all --model-type lstm --path all --output-dir results/test
+python -m ai_engine.evaluate_all --model-type both --ppo-episodes 5 --path all --output-dir results/test
 
 # Check model artifacts exist
 ls data/proactive/models/lstm_*.pt data/proactive/models/scaler_*.pkl

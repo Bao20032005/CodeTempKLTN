@@ -197,3 +197,54 @@ Các bước:
 
 *Session log generated: 2026-12-11*  
 *Next session: Continue Phase 3 implementation*
+
+---
+
+## 📋 CẬP NHẬT 12/12/2026 — Phase 3 HOÀN THÀNH
+
+### Phase 3: Unified Evaluation CLI ✅ HOÀN THÀNH
+
+#### Files Created/Modified:
+1. **`ai_engine/evaluate_all.py`** (NEW, 650+ lines) — Unified CLI cho PPO + LSTM evaluation
+2. **`TEST_RESULTS_AND_PHASE_EXPLANATION.md`** (NEW) — Báo cáo chi tiết test results và giải thích 3 phase
+
+#### Features Implemented:
+- **Single entry point**: `python -m ai_engine.evaluate_all`
+- **Model selection**: `--model-type ppo/lstm/both`
+- **LSTM path selection**: `--path mpls/5g/inet/all` (batch evaluation với `--path all`)
+- **Standardized JSON output**: Format nhất quán cho cả PPO và LSTM
+- **Aggregate summary**: Mean, std, min, max per metric cho LSTM batch
+- **Auto-load artifacts**: PPO .zip, LSTM .pt + .pkl
+
+#### CLI Usage Verified:
+```bash
+# PPO only
+python -m ai_engine.evaluate_all --model-type ppo --ppo-episodes 5 --output-dir results/
+
+# LSTM single path
+python -m ai_engine.evaluate_all --model-type lstm --path mpls --output-dir results/
+
+# LSTM all paths (batch) với aggregate summary
+python -m ai_engine.evaluate_all --model-type lstm --path all --output-dir results/eval_20261211
+
+# Both models
+python -m ai_engine.evaluate_all --model-type both --ppo-episodes 5 --path all --output-dir results/full_eval
+```
+
+#### Test Results Updated:
+| Phase | Status | Tests |
+|-------|--------|-------|
+| Phase 1: PPO Classification Metrics | ✅ DONE | 16/16 PASSED |
+| Phase 2: LSTM Binary Classification | ✅ DONE | 18/18 PASSED |
+| Phase 3: Unified Evaluation CLI | ✅ DONE | Manual verified |
+| **Full Test Suite** | ✅ PASS | **152/152 PASSED** |
+
+#### Documents Updated:
+1. **`log4.md`** — Added Phase 3 section (3.5), updated code changes, test commands, system status table, next steps
+2. **`MoTaTamThoi/Triển khai Đánh Giá Đầy Đủ 2 Mô hình PPO và LSTM.md`** — Phase 3 status → ✅ DONE, progress summary, critical files table
+3. **`TEST_RESULTS_AND_PHASE_EXPLANATION.md`** (NEW) — Complete test report with all 3 phases explained
+
+---
+
+*Session log updated: 2026-12-12*  
+*Next session: Phase 4+ - action_executor.py, Mininet Phase 10, Ablation study*
