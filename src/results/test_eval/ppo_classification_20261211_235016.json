@@ -1,0 +1,193 @@
+{
+  "per_class": {
+    "NONE": {
+      "accuracy": 0.51,
+      "precision": 0.6415094339622641,
+      "recall": 0.7132867132867133,
+      "f1": 0.6754966887417219,
+      "specificity": 0.0,
+      "auc_roc": 0.0,
+      "log_loss": 0.0,
+      "support": 715
+    },
+    "SOFT_WARNING": {
+      "accuracy": 0.84,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "specificity": 0.8795811518324608,
+      "auc_roc": 0.0,
+      "log_loss": 0.0,
+      "support": 45
+    },
+    "TEMP_WARNING": {
+      "accuracy": 0.91,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "specificity": 0.9430051813471503,
+      "auc_roc": 0.0,
+      "log_loss": 0.0,
+      "support": 35
+    },
+    "FLOW_ERROR": {
+      "accuracy": 0.93,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "specificity": 0.9637305699481865,
+      "auc_roc": 0.0,
+      "log_loss": 0.0,
+      "support": 35
+    },
+    "PORT_FAULT": {
+      "accuracy": 0.95,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "specificity": 1.0,
+      "auc_roc": 0.0,
+      "log_loss": 0.0,
+      "support": 50
+    },
+    "LINK_FAULT": {
+      "accuracy": 0.935,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "specificity": 1.0,
+      "auc_roc": 0.0,
+      "log_loss": 0.0,
+      "support": 65
+    },
+    "FAUCET_RELOAD": {
+      "accuracy": 0.945,
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "specificity": 1.0,
+      "auc_roc": 0.0,
+      "log_loss": 0.0,
+      "support": 55
+    }
+  },
+  "macro_avg": {
+    "accuracy": 0.8600000000000002,
+    "precision": 0.09164420485175202,
+    "recall": 0.1018981018981019,
+    "f1": 0.09649952696310313,
+    "specificity": 0.8266167004468282,
+    "auc_roc": 0.0,
+    "log_loss": 0.0
+  },
+  "weighted_avg": {
+    "accuracy": 0.6271000000000001,
+    "precision": 0.4586792452830189,
+    "recall": 0.51,
+    "f1": 0.48298013245033117,
+    "specificity": 0.2763169031277975,
+    "auc_roc": 0.0,
+    "log_loss": 0.0
+  },
+  "micro_avg": {
+    "accuracy": 0.51,
+    "precision": 0.51,
+    "recall": 0.51,
+    "f1": 0.51,
+    "specificity": 0.8333333333333334,
+    "auc_roc": 0.0,
+    "log_loss": 0.0
+  },
+  "confusion_matrix": [
+    [
+      510,
+      115,
+      55,
+      35,
+      0,
+      0,
+      0
+    ],
+    [
+      45,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      35,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      35,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      50,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      65,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      55,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ]
+  ],
+  "class_names": [
+    "NONE",
+    "SOFT_WARNING",
+    "TEMP_WARNING",
+    "FLOW_ERROR",
+    "PORT_FAULT",
+    "LINK_FAULT",
+    "FAUCET_RELOAD"
+  ],
+  "ppo_table6_summary": {
+    "method": "ppo_fh2",
+    "n_episodes": 5,
+    "t_recovery_steps_mean": 1.0,
+    "t_recovery_steps_std": 0.0,
+    "t_recovery_sec_mean": 10.0,
+    "t_recovery_sec_std": 0.0,
+    "pl_proxy_mean_%": 28.499999999999993,
+    "pl_proxy_std_%": 3.552713678800501e-15,
+    "of_error_rate_mean": 0.66,
+    "of_error_rate_std": 0.0,
+    "episode_reward_mean": 208.99999904632568,
+    "episode_reward_std": 0.0,
+    "avg_steps": 200.0,
+    "srr_%": 100.0,
+    "total_recoveries": 285
+  },
+  "model_type": "ppo"
+}
