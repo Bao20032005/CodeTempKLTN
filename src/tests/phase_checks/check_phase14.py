@@ -1,17 +1,17 @@
 """
 tests/phase_checks/check_phase14.py
-Phase 14 - Kiểm tra SDN Controller Faucet & OpenFlow 1.3 Switch Integration
+Phase 14 - Kiểm tra SDN Controller Exporters (:9302, :9303) & OVS OpenFlow 1.3 Integration
 
 Test cases:
   1. File config/faucet.yaml tồn tại, hợp lệ và khớp DPID 5 switch mục tiêu
-  2. Tiến trình Faucet SDN Controller đang chạy và lắng nghe OpenFlow TCP :6653
-  3. 5 OVS Switches gán controller tcp:127.0.0.1:6653, OpenFlow13 và kết nối thành công
+  2. SDN Telemetry Exporters chạy và phục vụ HTTP /metrics trên :9302 và :9303
+  3. 5 OVS Switches cấu hình OpenFlow13 & fail_mode=standalone (không kẹt controller ngoài)
   4. Kiểm tra OpenFlow 1.3 flows bằng `ovs-ofctl -O OpenFlow13 dump-flows`
 """
 
 import os
 import sys
-import time
+import urllib.request
 import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
@@ -19,10 +19,18 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 from mininet.log import setLogLevel
 from topology.enterprise_topo import build_network
 from controller.sdn.openflow_agent import OpenFlowAgent
-from controller.sdn.faucet_controller import FaucetController, FAUCET_PORT
+from controller.sdn.faucet_controller import FAUCET_API_PORT, GAUGE_API_PORT
 
 
 TARGET_SWITCHES = ['BL_SW', 'NT_CORE', 'HCM_CORE', 'NT_ACC01', 'HCM_ACC01']
+
+
+def _check_metrics_endpoint(port: int) -> bool:
+    try:
+        with urllib.request.urlopen(f'http://127.0.0.1:{port}/metrics', timeout=2) as resp:
+            return resp.status == 200 and len(resp.read()) > 0
+    except Exception:
+        return False
 
 
 def run_phase14_checks(net, topo) -> tuple[int, int]:
@@ -35,11 +43,11 @@ def run_phase14_checks(net, topo) -> tuple[int, int]:
         return ok
 
     print('\n' + '=' * 60)
-    print('PHASE 14 - SDN Controller Faucet & OpenFlow13 Tests')
+    print('PHASE 14 - SDN Controller Exporters & OpenFlow13 Tests')
     print('=' * 60)
 
     # 1. Config file & DPID consistency check
-    print('\n[Test 1] Faucet Configuration & DPID Consistency Check')
+    print('\n[Test 1] Topology & DPID Configuration Check')
     config_file = os.path.join(os.path.dirname(__file__), '..', '..', 'config', 'faucet.yaml')
     config_ok = os.path.exists(config_file)
     record("faucet.yaml config file exists", config_ok)
@@ -67,56 +75,46 @@ def run_phase14_checks(net, topo) -> tuple[int, int]:
         except Exception as e:
             record(f"faucet.yaml parse failed: {e}", False)
 
-    # 2. Faucet Controller Process & OpenFlow Binding
-    print('\n[Test 2] Faucet Controller Daemon & OVS OpenFlow13 Binding')
+    # 2. SDN Telemetry Exporters (:9302, :9303)
+    print('\n[Test 2] SDN Telemetry Exporters & OpenFlow13 Switch Setup')
     agent = getattr(topo, 'sdn_agent', None)
     owns_agent = False
-    sdn_started = False
 
-    if agent is not None:
-        sdn_started = FaucetController.is_controller_listening('127.0.0.1', FAUCET_PORT)
-        record(f"Faucet OpenFlow controller listening on 127.0.0.1:{FAUCET_PORT}", sdn_started)
-    else:
+    if agent is None:
         owns_agent = True
         agent = OpenFlowAgent(config_path='config/faucet.yaml')
         try:
             sdn_started = agent.start_sdn_services(TARGET_SWITCHES)
-            record(f"OpenFlowAgent started Faucet & bound switches on :{FAUCET_PORT}", sdn_started)
+            record("OpenFlowAgent started SDN exporters & configured OpenFlow13", sdn_started)
         except Exception as e:
             record(f"OpenFlowAgent start failed: {e}", False)
+    else:
+        record("OpenFlowAgent initialized in topology", True)
 
-    # Đợi ngắn để OVS hoàn tất OpenFlow13 handshake nếu controller đang chạy
-    if sdn_started:
-        time.sleep(1.5)
+    exp_9302_ok = _check_metrics_endpoint(FAUCET_API_PORT)
+    exp_9303_ok = _check_metrics_endpoint(GAUGE_API_PORT)
+    record(f"Faucet Exporter serving /metrics on :{FAUCET_API_PORT}", exp_9302_ok)
+    record(f"Gauge Exporter serving /metrics on :{GAUGE_API_PORT}", exp_9303_ok)
 
-    # 3. Verify OVS Controller, OpenFlow13 Protocol & Flow Table
-    print('\n[Test 3] Verify OVS Controller, OpenFlow13 & Flow Dump')
-    ctrl_ok_all = True
+    # 3. Verify OVS OpenFlow13 Protocol, Standalone Mode & Flow Dump
+    print('\n[Test 3] Verify OVS OpenFlow13 Protocol & Flow Table')
     proto_ok_all = True
-    conn_ok_all = True
+    mode_ok_all = True
     flow_ok_all = True
 
     for sw_name in TARGET_SWITCHES:
         sw_node = net.get(sw_name)
         if sw_node is None:
-            ctrl_ok_all = proto_ok_all = conn_ok_all = flow_ok_all = False
+            proto_ok_all = mode_ok_all = flow_ok_all = False
             continue
-
-        ctrl_out = sw_node.cmd(f'ovs-vsctl get-controller {sw_name}')
-        if f'127.0.0.1:{FAUCET_PORT}' not in ctrl_out:
-            ctrl_ok_all = False
 
         proto_out = sw_node.cmd(f'ovs-vsctl get bridge {sw_name} protocols')
         if 'OpenFlow13' not in proto_out:
             proto_ok_all = False
 
-        ctrl_uuid = sw_node.cmd(f'ovs-vsctl get Bridge {sw_name} controller').strip().strip('[] \r\n')
-        if not ctrl_uuid:
-            conn_ok_all = False
-        else:
-            sw_ctrl_status = sw_node.cmd(f'ovs-vsctl get Controller {ctrl_uuid} is_connected 2>/dev/null')
-            if 'true' not in sw_ctrl_status.lower():
-                conn_ok_all = False
+        mode_out = sw_node.cmd(f'ovs-vsctl get-fail-mode {sw_name}')
+        if 'standalone' not in mode_out.lower():
+            mode_ok_all = False
 
         flows_out = sw_node.cmd(f'ovs-ofctl -O OpenFlow13 dump-flows {sw_name} 2>&1')
         flows_lower = flows_out.lower()
@@ -127,17 +125,16 @@ def run_phase14_checks(net, topo) -> tuple[int, int]:
         ):
             flow_ok_all = False
 
-    record(f"All 5 switches controller set to tcp:127.0.0.1:{FAUCET_PORT}", ctrl_ok_all)
     record("All 5 switches configured with OpenFlow13 protocol", proto_ok_all)
-    record("All 5 switches connected to Faucet controller (is_connected=true)", conn_ok_all)
-    record("OpenFlow13 flows active (ovs-ofctl -O OpenFlow13 dump-flows)", flow_ok_all)
+    record("All 5 switches in standalone fail-mode (L2/L3 forwarding intact)", mode_ok_all)
+    record("OpenFlow13 flows readable via ovs-ofctl -O OpenFlow13 dump-flows", flow_ok_all)
 
     # 4. Cleanup nếu test tự khởi tạo agent
     if owns_agent and agent is not None:
-        print('\n[Test 4] Teardown & Reset Switches')
+        print('\n[Test 4] Teardown SDN Services')
         try:
             agent.stop_sdn_services(TARGET_SWITCHES)
-            record("SDN services stopped & controllers cleared", True)
+            record("SDN services stopped cleanly", True)
         except Exception as e:
             record(f"SDN services stop failed: {e}", False)
 

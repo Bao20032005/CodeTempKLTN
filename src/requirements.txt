@@ -26,9 +26,8 @@ requests>=2.31.0
 flask>=3.0.0
 flask-socketio>=5.3.0
 
-# ── SDN OpenFlow Controller (Faucet — Linux/Mininet) ──────────────────────────
-# Faucet cung cấp lệnh `faucet` (OpenFlow v1.3 :6653, metrics :9302/:9303)
-faucet>=1.10.0; sys_platform == "linux"
+# ── SDN Telemetry & Prometheus Exporters (controller/sdn/telemetry_exporter.py) ─
+# Exporters nội bộ phục vụ metrics trên :9302 (Faucet), :9303 (Gauge), :9100 (Node)
 prometheus-client>=0.17.0
 
 # Legacy Ryu (chỉ bỏ comment nếu chạy trực tiếp `ryu-manager` trên Python 3.9):

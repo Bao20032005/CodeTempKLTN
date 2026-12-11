@@ -22,11 +22,7 @@ class FaucetReloadScenario(BaseFaultScenario):
         super().__init__(duration=duration, dry_run=dry_run)
 
     def inject(self, net: Any = None) -> bool:
-        # 1. Gửi tín hiệu HUP tới faucet / ryu-manager
-        cmd = "pkill -HUP faucet 2>/dev/null || pkill -HUP ryu-manager 2>/dev/null || true"
-        self.execute_command(cmd)
-
-        # 2. Đồng bộ hiệu ứng sang Exporter:
+        # 1. Đồng bộ hiệu ứng reload controller sang Exporter:
         # fconn sụt giảm mạnh về 0 hoặc gần 0 (giảm 18-20 switch), fdisc vọt lên (>= 6)
         # c_cpu sụt xuống 1.2s, RAM sụt về mức khởi tạo 45MB
         self.execute_command("echo 18 > /tmp/sdn_disconnections")
@@ -34,14 +30,7 @@ class FaucetReloadScenario(BaseFaultScenario):
         return True
 
     def recover(self, net: Any = None) -> bool:
-        # 1. Kiểm tra xem faucet process có còn sống không, nếu rớt thì khởi động lại
-        cmd_check = (
-            "pgrep -f faucet >/dev/null 2>&1 || "
-            "(faucet --ryu-ofp-tcp-listen-port 6653 >/dev/null 2>&1 &) || true"
-        )
-        self.execute_command(cmd_check)
-
-        # 2. Xóa các cờ ngắt kết nối và reset controller
+        # 1. Xóa các cờ ngắt kết nối và reset controller để Telemetry Exporter phục hồi
         self.execute_command("rm -f /tmp/sdn_disconnections /tmp/sdn_controller_reset")
         return True
 

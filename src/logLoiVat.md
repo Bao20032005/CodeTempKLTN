@@ -54,3 +54,25 @@
    ```bash
    sudo ovs-ofctl -O OpenFlow13 dump-flows BL_SW
    ```
+
+---
+
+## 5. Cập Nhật — Loại Bỏ Hoàn Toàn Thư Viện `faucet` Bên Ngoài (2026-12-12)
+
+Theo kiến trúc thực tế của dự án, phân hệ SDN Controller sử dụng trực tiếp [telemetry_exporter.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/controller/sdn/telemetry_exporter.py) (`:9302`, `:9303`, `:9100`) kết hợp OVS `OpenFlow13` (`standalone`), **không** dùng thư viện PyPI `faucet` bên ngoài.
+
+### Các thay đổi bổ sung:
+* [requirements.txt](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/requirements.txt): Xóa `faucet>=1.10.0; sys_platform == "linux"`.
+* [controller/sdn/faucet_controller.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/controller/sdn/faucet_controller.py): Xóa logic tìm và chạy binary `faucet` trên `:6653`. `FaucetController.start()` khởi động trực tiếp `telemetry_exporter.py` (tái sử dụng nếu `:9302` & `:9303` đã chạy) và ghi log ra file tạm `sdn_exporter.log` để tránh nghẽn pipe; `connect_ovs_switches()` đặt `protocols=OpenFlow13` + `fail-mode=standalone` và xóa controller ngoài (`del-controller`) để đảm bảo lưu lượng L2/L3 không bị drop.
+* [controller/sdn/openflow_agent.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/controller/sdn/openflow_agent.py): Đơn giản hóa `start_sdn_services()` gọi trực tiếp `start()` và `connect_ovs_switches()`.
+* [topology/enterprise_topo.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/topology/enterprise_topo.py): Xóa kiểm tra binary `faucet` trong `check_environment()` và cập nhật log Phase 14 theo SDN Telemetry Exporters (`:9302`, `:9303`) + OpenFlow13.
+* [fault_injection/scenarios/faucet_reload.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/fault_injection/scenarios/faucet_reload.py): Xóa lệnh `pkill -HUP faucet` và khởi động lại binary `faucet` trong `inject()`/`recover()`, chỉ điều khiển qua cờ `/tmp/sdn_disconnections` và `/tmp/sdn_controller_reset`.
+* [tests/phase_checks/check_phase14.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/tests/phase_checks/check_phase14.py): Kiểm tra `config/faucet.yaml` khớp DPID, kiểm tra HTTP 200 `/metrics` trên `:9302` và `:9303`, kiểm tra 5 switch dùng `protocols=OpenFlow13`, `fail_mode=standalone`, và đọc flow thành công bằng `ovs-ofctl -O OpenFlow13 dump-flows`.
+
+### Kiểm chứng sau cập nhật:
+* `pip show faucet`: Không cài đặt trên môi trường Python hiện tại.
+* `tests/fast_check.py --dry-run`: **PASS** (`116` file `.py`, `7` file YAML hợp lệ).
+* `pytest tests/test_telemetry.py -v`: **14/14 PASSED**.
+* Kiểm thử unit `OpenFlowAgent` + `FaucetController` + `TelemetryDataProvider` (mock `subprocess` cho `ovs-vsctl` & exporter readiness): **PASS (`SDN_CONTROLLER_VERIFICATION_PASSED`)**.
+* Lưu ý trên Ubuntu VM: nếu trước đó bạn đã lỡ cài `faucet` vào `.venv`, hãy gỡ bằng `pip uninstall -y faucet` rồi chạy `sudo -E .venv/bin/python3 tests/phase_checks/check_phase14.py`.
+

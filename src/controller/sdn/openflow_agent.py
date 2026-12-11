@@ -17,14 +17,11 @@ class OpenFlowAgent:
         self.controller = FaucetController(config_path=config_path)
         self.flow_mgr = FlowManager()
 
-    def start_sdn_services(self, switches: list[str], require_controller: bool = False) -> bool:
-        """Khởi động Faucet process và kết nối danh sách OVS switches."""
+    def start_sdn_services(self, switches: list[str]) -> bool:
+        """Khởi động SDN Telemetry Exporters và cấu hình OpenFlow 1.3 trên các OVS switches."""
         started = self.controller.start()
-        connected = self.controller.connect_ovs_switches(
-            switches,
-            require_controller=require_controller,
-        )
-        return started and connected
+        configured = self.controller.connect_ovs_switches(switches)
+        return started and configured
 
     def stop_sdn_services(self, switches: list[str]):
         """Disconnect switches và dừng Faucet controller."""
