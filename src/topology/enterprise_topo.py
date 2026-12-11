@@ -31,6 +31,7 @@ Yêu cầu phần mềm:
 import argparse
 import sys
 import os
+import shutil
 import subprocess
 
 from mininet.net import Mininet
@@ -86,6 +87,13 @@ def check_environment():
     if not all_ok:
         error('[PHASE 0] ✗ Môi trường thiếu dependencies. Dừng.\n')
         sys.exit(1)
+
+    # Kiểm tra optional Faucet SDN controller cho Phase 14 (không chặn Phase 1-10)
+    faucet_bin = shutil.which('faucet') or os.path.join(os.path.dirname(sys.executable), 'faucet')
+    if faucet_bin and os.path.isfile(faucet_bin):
+        info(f'  ✓ {"faucet":<15} (faucet SDN controller)\n')
+    else:
+        info('  ⚠ faucet          CHƯA CÀI — Phase 14 Faucet SDN sẽ không hoạt động (pip install faucet)\n')
 
     # Nạp 802.1Q kernel module cho VLAN sub-interfaces
     subprocess.run(['modprobe', '8021q'], capture_output=True)
@@ -282,8 +290,11 @@ def _build_network(phase: int, topo: EnterpriseTopo) -> EnterpriseTopo:
     info('\n[PHASE 14] Khởi động Faucet SDN Controller & Bind OpenFlow Switches...\n')
     switches = ['BL_SW', 'NT_CORE', 'HCM_CORE', 'NT_ACC01', 'HCM_ACC01']
     topo.sdn_agent = OpenFlowAgent(config_path='config/faucet.yaml')
-    topo.sdn_agent.start_sdn_services(switches)
-    info('[PHASE 14] ✓ Faucet SDN Controller active on OpenFlow switches\n')
+    sdn_ok = topo.sdn_agent.start_sdn_services(switches)
+    if sdn_ok:
+        info('[PHASE 14] ✓ Faucet SDN Controller active on OpenFlow switches (OpenFlow13)\n')
+    else:
+        error('[PHASE 14] ✗ Faucet SDN Controller NOT active (faucet missing or :6653 not listening)\n')
 
     return topo
 

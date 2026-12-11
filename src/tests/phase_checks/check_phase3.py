@@ -23,8 +23,8 @@ def _get_stp_state(sw):
 
 
 def _get_root_priority(sw):
-    """Lấy root bridge priority."""
-    result = sw.cmd(f'ovs-ofctl show {sw.name} 2>/dev/null | grep -i priority || echo "unknown"')
+    """Lấy root bridge priority (OpenFlow 1.3)."""
+    result = sw.cmd(f'ovs-ofctl -O OpenFlow13 show {sw.name} 2>/dev/null | grep -i priority || echo "unknown"')
     return result.strip()
 
 

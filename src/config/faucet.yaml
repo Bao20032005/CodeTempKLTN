@@ -1,5 +1,6 @@
 # faucet.yaml
 # Faucet SDN Controller Configuration for Enterprise Network Topology (Phase 14)
+# Đồng bộ DPIDs, VLANs và số thứ tự cổng OpenFlow 1.3 theo config/vlan.yaml & topology/sites/
 
 version: 2
 
@@ -17,6 +18,9 @@ vlans:
   vlan50:
     vid: 50
     description: "BL WIFI"
+  vlan99:
+    vid: 99
+    description: "BL MGMT"
 
   # Nha Trang VLANs
   vlan110:
@@ -33,22 +37,25 @@ vlans:
     description: "NT HR"
   vlan150:
     vid: 150
-    description: "NT MARKETING"
+    description: "NT CUSTOMER"
   vlan160:
     vid: 160
-    description: "NT CUSTOMER"
+    description: "NT IT"
   vlan170:
     vid: 170
-    description: "NT TECHNICAL"
+    description: "NT IoT"
   vlan175:
     vid: 175
-    description: "NT IoT"
+    description: "NT CCTV"
   vlan180:
     vid: 180
-    description: "NT CCTV"
+    description: "NT WIFI"
   vlan190:
     vid: 190
     description: "NT VOICE"
+  vlan199:
+    vid: 199
+    description: "NT MGMT"
 
   # HCM VLANs
   vlan210:
@@ -68,118 +75,145 @@ vlans:
     description: "HCM MARKETING"
   vlan260:
     vid: 260
-    description: "HCM R&D"
+    description: "HCM CUSTOMER"
   vlan270:
     vid: 270
-    description: "HCM TECH"
-  vlan275:
-    vid: 275
-    description: "HCM IoT"
+    description: "HCM TECHNICAL"
   vlan280:
     vid: 280
-    description: "HCM CCTV"
+    description: "HCM IT"
   vlan290:
     vid: 290
+    description: "HCM IoT"
+  vlan295:
+    vid: 295
+    description: "HCM CCTV"
+  vlan296:
+    vid: 296
+    description: "HCM WIFI"
+  vlan297:
+    vid: 297
     description: "HCM VOICE"
+  vlan299:
+    vid: 299
+    description: "HCM MGMT"
 
 dps:
   BL_SW:
-    dp_id: 0x000000000003
+    dp_id: 0x0000000000000001
     hardware: "Open vSwitch"
     interfaces:
       1:
-        name: to_bl_gw
-        description: "Uplink to BL_GW router"
-        tagged_vlans: [vlan10, vlan30, vlan35, vlan50]
+        name: BL_ADM01
+        native_vlan: vlan10
       2:
-        name: bl_user_port
+        name: BL_ADM02
         native_vlan: vlan10
       3:
-        name: bl_iot_port
-        native_vlan: vlan30
+        name: BL_ADM03
+        native_vlan: vlan10
       4:
-        name: bl_cctv_port
-        native_vlan: vlan35
+        name: BL_SAL01
+        native_vlan: vlan10
       5:
-        name: bl_wifi_port
-        native_vlan: vlan50
+        name: BL_SAL02
+        native_vlan: vlan10
+      6:
+        name: BL_SAL03
+        native_vlan: vlan10
+      7:
+        name: BL_ACC01
+        native_vlan: vlan10
+      8:
+        name: BL_ACC02
+        native_vlan: vlan10
+      9:
+        name: BL_ACC03
+        native_vlan: vlan10
+      10:
+        name: BL_IT01
+        native_vlan: vlan10
+      11:
+        name: BL_IT02
+        native_vlan: vlan10
+      12:
+        name: BL_IT03
+        native_vlan: vlan10
+      13:
+        name: BL_PRN01
+        native_vlan: vlan30
+      14:
+        name: BL_PRN02
+        native_vlan: vlan30
+      15:
+        name: BL_CAM01
+        native_vlan: vlan35
+      16:
+        name: BL_CAM02
+        native_vlan: vlan35
+      17:
+        name: to_bl_gw
+        description: "Uplink trunk to BL_GW router"
+        tagged_vlans: [vlan10, vlan30, vlan35, vlan50, vlan99]
 
   NT_CORE:
-    dp_id: 0x000000000001
+    dp_id: 0x0000000000000002
     hardware: "Open vSwitch"
     interfaces:
       1:
         name: to_nt_dist01
-        tagged_vlans: [vlan110, vlan120, vlan130, vlan140, vlan150, vlan160, vlan170, vlan175, vlan180, vlan190]
+        tagged_vlans: [vlan110, vlan120, vlan130, vlan140, vlan150, vlan160, vlan170, vlan175, vlan180, vlan190, vlan199]
       2:
         name: to_nt_dist02
-        tagged_vlans: [vlan110, vlan120, vlan130, vlan140, vlan150, vlan160, vlan170, vlan175, vlan180, vlan190]
-      3:
-        name: to_nt_acc01
-        tagged_vlans: [vlan110]
-      4:
-        name: to_nt_acc02
-        tagged_vlans: [vlan120]
-      5:
-        name: to_nt_acc03
-        tagged_vlans: [vlan130, vlan140]
-      6:
-        name: to_nt_acc04
-        tagged_vlans: [vlan150, vlan160]
-      7:
-        name: to_nt_acc05
-        tagged_vlans: [vlan170, vlan175]
-      8:
-        name: to_nt_acc06
-        tagged_vlans: [vlan180, vlan190]
+        tagged_vlans: [vlan110, vlan120, vlan130, vlan140, vlan150, vlan160, vlan170, vlan175, vlan180, vlan190, vlan199]
 
   HCM_CORE:
-    dp_id: 0x000000000002
+    dp_id: 0x0000000000000003
     hardware: "Open vSwitch"
     interfaces:
       1:
         name: to_hcm_dist01
-        tagged_vlans: [vlan210, vlan220, vlan230, vlan240, vlan250, vlan260, vlan270, vlan275, vlan280, vlan290]
+        tagged_vlans: [vlan210, vlan220, vlan230, vlan240, vlan250, vlan260, vlan270, vlan280, vlan290, vlan295, vlan296, vlan297, vlan299]
       2:
         name: to_hcm_dist02
-        tagged_vlans: [vlan210, vlan220, vlan230, vlan240, vlan250, vlan260, vlan270, vlan275, vlan280, vlan290]
-      3:
-        name: to_hcm_acc01
-        tagged_vlans: [vlan210]
-      4:
-        name: to_hcm_acc02
-        tagged_vlans: [vlan220]
-      5:
-        name: to_hcm_acc03
-        tagged_vlans: [vlan230, vlan240]
-      6:
-        name: to_hcm_acc04
-        tagged_vlans: [vlan250, vlan260]
-      7:
-        name: to_hcm_acc05
-        tagged_vlans: [vlan270, vlan275]
-      8:
-        name: to_hcm_acc06
-        tagged_vlans: [vlan280, vlan290]
+        tagged_vlans: [vlan210, vlan220, vlan230, vlan240, vlan250, vlan260, vlan270, vlan280, vlan290, vlan295, vlan296, vlan297, vlan299]
 
   NT_ACC01:
-    dp_id: 0x000000000011
+    dp_id: 0x0000000000000100
     hardware: "Open vSwitch"
     interfaces:
       1:
-        name: uplink_to_core
+        name: uplink_to_nt_dist01
         tagged_vlans: [vlan110]
       2:
-        name: port_admin_1
+        name: uplink_to_nt_dist02
+        tagged_vlans: [vlan110]
+      3:
+        name: NT_ADM01
+        native_vlan: vlan110
+      4:
+        name: NT_ADM02
+        native_vlan: vlan110
+      5:
+        name: NT_ADM03
         native_vlan: vlan110
 
   HCM_ACC01:
-    dp_id: 0x000000000021
+    dp_id: 0x0000000000000200
     hardware: "Open vSwitch"
     interfaces:
       1:
-        name: uplink_to_core
+        name: uplink_to_hcm_dist01
         tagged_vlans: [vlan210]
       2:
-        name: port_admin_1
+        name: uplink_to_hcm_dist02
+        tagged_vlans: [vlan210]
+      3:
+        name: HCM_ADM01
+        native_vlan: vlan210
+      4:
+        name: HCM_ADM02
+        native_vlan: vlan210
+      5:
+        name: HCM_ADM03
         native_vlan: vlan210
