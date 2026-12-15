@@ -76,3 +76,55 @@ Theo kiến trúc thực tế của dự án, phân hệ SDN Controller sử d�
 * Kiểm thử unit `OpenFlowAgent` + `FaucetController` + `TelemetryDataProvider` (mock `subprocess` cho `ovs-vsctl` & exporter readiness): **PASS (`SDN_CONTROLLER_VERIFICATION_PASSED`)**.
 * Lưu ý trên Ubuntu VM: nếu trước đó bạn đã lỡ cài `faucet` vào `.venv`, hãy gỡ bằng `pip uninstall -y faucet` rồi chạy `sudo -E .venv/bin/python3 tests/phase_checks/check_phase14.py`.
 
+
+---
+
+## 6. Sửa Lỗi Không Định Tuyến Liên Chi Nhánh — Tràn Buffer Netlink FRR `zebra` Từ Bridge `br0` (`2026-12-15`)
+
+**Ngày cập nhật:** 2026-12-15  
+**Phạm vi:** Khắc phục lỗi `zebra` không đọc được địa chỉ IP trên `NT_DIST01/02`, `HCM_DIST01/02`, `DC_SP_GW` khiến OSPF không kết bạn (`0` neighbor), đồng thời tắt strict RPF (`rp_filter=0`) cho định tuyến bất đối xứng của SD-WAN PBR.
+
+### 6.1. Triệu Chứng & Nguyên Nhân Gốc Rễ
+
+1. **Triệu chứng trên Mininet:**
+   - Hạ tầng L2/IP WAN vẫn thông (`BL_GW` ping `172.16.10.4`, `172.16.20.4`, `172.16.10.2` đạt `0%` packet loss).
+   - Chỉ `BL_GW` có interface OSPF active và gửi Hello (`172.16.10.1 > 224.0.0.5`), còn `NT_DIST01`, `HCM_DIST01`, `DC_SP_GW` trả về trống hoàn toàn ở `show ip ospf interface` và `show ip ospf neighbor` (`0` neighbor, không học được route `/24` liên chi nhánh).
+2. **Nguyên nhân gốc rễ (`vid 2-4094` làm tràn buffer `netlink-cmd` 32 KB của `zebra`):**
+   - [topology/sites/nhatrang.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/topology/sites/nhatrang.py), [topology/sites/hcm.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/topology/sites/hcm.py) và [topology/sites/datacenter.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/topology/sites/datacenter.py) cấu hình `bridge vlan add ... vid 2-4094` (4.093 VLAN) cho `br0` và mọi cổng LAN slave.
+   - Bản tin `RTM_GETLINK` từ kernel vượt quá buffer đọc cố định `32768` bytes bên trong FRR `zebra` (`zebra.err` ghi nhận: `netlink-cmd (NS 0) error: data remnant size 32768`, kéo theo `Device or resource busy, type=RTM_GETADDR(22)` — kể cả khi truyền cờ `-s 90000000`).
+   - Do `RTM_GETADDR` thất bại, `zebra` trên các router có `br0` không nhận được địa chỉ IP nào (`show interface brief` trống cột `Addresses`), dẫn đến `ospfd` không có interface OSPF nào hoạt động. Riêng `BL_GW` không dùng `br0` nên không bị ảnh hưởng.
+3. **Bất đối xứng định tuyến khi SD-WAN PBR hoạt động:**
+   - `SDWANController` (mode `pbr`) đẩy lưu lượng Best-Effort đi `DC` (`10.100.0.0/16`) qua `INET` (`table 103`, `172.16.20.4`), trong khi chiều về từ `DC_SP_GW` đi theo OSPF bảng `main`. Nếu `rp_filter=1` trên gateway, gói bất đối xứng sẽ bị kernel drop.
+
+### 6.2. Các File Đã Chỉnh Sửa
+
+| File | Thay đổi chính |
+| :--- | :--- |
+| [topology/sites/nhatrang.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/topology/sites/nhatrang.py#L221-L231) | Thay `vid 2-4094` trên `br0` và các cổng LAN bằng đúng danh sách VLAN thực tế của Nha Trang (`nt_vlans.keys()`). |
+| [topology/sites/hcm.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/topology/sites/hcm.py#L218-L228) | Thay `vid 2-4094` trên `br0` và các cổng LAN bằng đúng danh sách VLAN thực tế của HCM (`hcm_vlans.keys()`). |
+| [topology/sites/datacenter.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/topology/sites/datacenter.py#L202-L212) | Thay `vid 2-4094` trên `br0` và các cổng LAN bằng đúng danh sách VLAN thực tế của DC (`dc_vlan['vlans'].keys()`). |
+| [topology/wan/wan_topo.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/topology/wan/wan_topo.py#L200-L206) | Tắt strict RPF (`net.ipv4.conf.all.rp_filter=0`, `default.rp_filter=0`, `<gw_intf>.rp_filter=0`) trong `configure_wan_ips_and_netem()`. |
+
+*(Tài liệu phân tích và nhật ký kèm theo: [mo_ta_dinh_tuyen_lien_chi_nhanh_va_sdwan.md](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/mo_ta_dinh_tuyen_lien_chi_nhanh_va_sdwan.md), [SESSION_LOG.md](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/SESSION_LOG.md)).*
+
+### 6.3. Kiểm Chứng Đã Thực Hiện
+
+* **Kiểm chứng live trên Mininet CLI (áp dụng thử nghiệm cho `DC_SP_GW`):** Sau khi xóa `vid 2-4094` và chỉ nạp 6 VLAN (`310..360`) rồi khởi động lại `zebra`/`ospfd`, `DC_SP_GW` hiển thị đầy đủ IP trong `show interface brief`, lên đầy đủ interface OSPF và kết nối **`Full/Backup`** với `BL_GW` trên cả 3 đường WAN (`MPLS`, `FIVEG`, `INET`).
+* **Trên Windows Sandbox (sau khi sửa đủ 4 file):**
+  * `python -m py_compile` 4 file đã sửa: **exit code `0`**.
+  * `tests/fast_check.py --dry-run`: **PASS (`DRY-RUN SUCCESS`)** — biên dịch `116` file `.py` (`0` lỗi), `7/7` YAML hợp lệ.
+
+### 6.4. Việc Cần Chạy Trên Ubuntu VM Sau Khi Đồng Bộ Code
+
+1. Khởi động lại toàn bộ topology sau khi đồng bộ 4 file đã sửa:
+   ```bash
+   sudo mn -c
+   sudo python3 topology/enterprise_topo.py --phase 14
+   ```
+2. Đợi OSPF hội tụ (~15–20s) và kiểm tra neighbor + ping liên chi nhánh:
+   ```bash
+   BL_GW vtysh --vty_socket /tmp/frr_BL_GW -c "show ip ospf neighbor"
+   BL_ACC01 ping -c 2 HCM_IT01
+   BL_ACC01 ping -c 2 NT_ADM01
+   BL_ACC01 ping -c 2 DC_WEB01
+   ```

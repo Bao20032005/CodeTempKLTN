@@ -200,12 +200,14 @@ def _configure_gw_interfaces(gw_host, dc_vlan):
         gw_host.cmd(f'ip link set {intf_name} up')
 
     # Tạo Linux bridge br0 gộp các LAN interfaces với VLAN filtering
+    # Chỉ nạp các VLAN thực tế của site (tránh vid 2-4094 làm tràn buffer netlink 32KB của FRR zebra)
+    vlan_ids_str = ' '.join(str(vid) for vid in dc_vlan['vlans'].keys())
     gw_host.cmd('ip link add name br0 type bridge 2>/dev/null')
     gw_host.cmd('ip link set dev br0 type bridge vlan_filtering 1 2>/dev/null')
     for intf_name in lan_intfs:
         gw_host.cmd(f'ip link set {intf_name} master br0 2>/dev/null')
-        gw_host.cmd(f'bridge vlan add dev {intf_name} vid 2-4094 2>/dev/null')
-    gw_host.cmd('bridge vlan add dev br0 vid 2-4094 self 2>/dev/null')
+        gw_host.cmd(f'for v in {vlan_ids_str}; do bridge vlan add dev {intf_name} vid $v 2>/dev/null; done')
+    gw_host.cmd(f'for v in {vlan_ids_str}; do bridge vlan add dev br0 vid $v self 2>/dev/null; done')
     gw_host.cmd('ip link set br0 up')
 
     for vlan_id, vinfo in dc_vlan['vlans'].items():

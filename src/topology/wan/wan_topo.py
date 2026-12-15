@@ -200,6 +200,10 @@ def configure_wan_ips_and_netem(wan_links: dict):
             # Gán IP
             gw_host.cmd(f'ip addr add {gw_ip} dev {gw_intf} 2>/dev/null')
             gw_host.cmd(f'ip link set {gw_intf} up')
+            # Tắt strict RPF để hỗ trợ định tuyến bất đối xứng khi SD-WAN PBR tách luồng WAN
+            gw_host.cmd('sysctl -w net.ipv4.conf.all.rp_filter=0 2>/dev/null')
+            gw_host.cmd('sysctl -w net.ipv4.conf.default.rp_filter=0 2>/dev/null')
+            gw_host.cmd(f'sysctl -w net.ipv4.conf.{gw_intf}.rp_filter=0 2>/dev/null')
 
             # tc netem trên GW egress (gói tin ra khỏi GW → WAN switch)
             # _apply_netem(gw_host, gw_intf, delay, jitter, loss, bw, corr)  # cmt phần tạo lưu lượng ảo / đặc tính mạng
