@@ -194,7 +194,7 @@ class TestBandwidthPredictor:
     def setup_method(self):
         self.pred = BandwidthPredictor(
             model_dir="data/proactive/models/__nonexistent__",
-            window_size=6,
+            window_size=12,
         )
 
     def test_mock_mode_active(self):
@@ -211,15 +211,15 @@ class TestBandwidthPredictor:
         assert 0.0 <= pred_util <= 1.0, f"Predicted util phải trong [0,1], got {pred_util}"
 
     def test_flag_set_when_high_utilization(self):
-        # Push 6 lần với util cao (90 Mbps / 100 Mbps = 90%)
-        for _ in range(6):
+        # Push 12 lần với util cao (90 Mbps / 100 Mbps = 90%)
+        for _ in range(12):
             self.pred.push_telemetry("mpls", 90.0)
         pred_util, flag = self.pred.predict_one("mpls")
         assert flag is True, f"Phải cắm cờ khi util={pred_util:.1%} > 85%"
 
     def test_flag_clear_when_low_utilization(self):
         # Push với util thấp (20%)
-        for _ in range(6):
+        for _ in range(12):
             self.pred.push_telemetry("5g", 10.0)
         _, flag = self.pred.predict_one("5g")
         assert flag is False

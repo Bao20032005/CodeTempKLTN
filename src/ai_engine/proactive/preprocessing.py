@@ -771,7 +771,7 @@ class TrafficDataPreprocessor:
 
     def __init__(
         self,
-        window_size: int = 6,
+        window_size: int = 12,
         horizon: int = 2,
         use_mad: bool = True,
         mad_n: float = 3.0,
@@ -927,7 +927,7 @@ class TrafficDataPreprocessor:
         }
 
     @classmethod
-    def from_state_dict(cls, state: dict, default_window_size: int = 6) -> "TrafficDataPreprocessor":
+    def from_state_dict(cls, state: dict, default_window_size: int = 12) -> "TrafficDataPreprocessor":
         """Khôi phục Preprocessor từ dict lưu trong scaler_*.pkl (hỗ trợ cả format cũ)."""
         pre = cls(
             window_size=state.get("window_size", default_window_size),

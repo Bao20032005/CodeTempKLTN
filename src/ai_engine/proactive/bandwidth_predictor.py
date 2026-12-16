@@ -244,9 +244,11 @@ class BandwidthPredictor:
         self._init_path(path_name)
 
     def _init_path(self, path_name: str):
-        """Khởi tạo sliding window multivariate và cờ cho 1 đường."""
-        zero_vec = np.zeros(self.n_features, dtype=np.float32)
-        self._windows[path_name] = deque([zero_vec] * self.window_size, maxlen=self.window_size)
+        """Khởi tạo sliding window multivariate rỗng (maxlen=window_size).
+        Không điền sẵn số 0 — đợi đủ window_size mẫu thật mới chạy LSTM inference.
+        Trước đó predict_one() sẽ fallback về mean của các mẫu có sẵn.
+        """
+        self._windows[path_name] = deque(maxlen=self.window_size)
         self._flags[path_name] = False
         self._last_predictions[path_name] = 0.0
 
@@ -280,17 +282,15 @@ class BandwidthPredictor:
     def push_telemetry_multivariate(self, path_name: str, metrics: dict):
         """
         metrics = {'utilization': 0.5, 'jitter_ms': 5.2, 'loss_pct': 0.3, 'delay_ms': 18.5}
-        Normalize từng feature trước khi push vào window.
+        Đẩy giá trị THÔ (raw) vào window — MultiChannelPreprocessor.transform() sẽ chuẩn hóa
+        nhất quán với lúc train (MAD → KNN → MinMax). KHÔNG pre-scale thủ công ở đây.
         """
         feature_vec = np.array([
             float(np.clip(metrics.get('utilization', 0.0), 0.0, 1.0)),
-            float(metrics.get('jitter_ms', 0.0)) / 100.0,      # normalize jitter: 100ms max
-            float(metrics.get('loss_pct', 0.0)) / 10.0,        # normalize loss: 10% max
-            float(metrics.get('delay_ms', 0.0)) / 200.0        # normalize delay: 200ms max
+            float(metrics.get('jitter_ms', 0.0)),      # raw jitter_ms (vd: 5.2)
+            float(metrics.get('loss_pct', 0.0)),       # raw loss_pct (vd: 0.3)
+            float(metrics.get('delay_ms', 0.0))        # raw delay_ms (vd: 18.5)
         ], dtype=np.float32)
-
-        # Clip to reasonable bounds
-        feature_vec = np.clip(feature_vec, 0.0, 1.0)
 
         with self._lock:
             if path_name not in self._windows:
@@ -298,8 +298,12 @@ class BandwidthPredictor:
             self._windows[path_name].append(feature_vec)
 
     def push_all_telemetry(self, telemetry: Dict[str, float]):
+        """Backward compatible: accepts {path: utilization} or {path: bw_mbps}."""
         for path_name, value in telemetry.items():
-            if value > 1.5:
+            if isinstance(value, dict):
+                # Multivariate telemetry
+                self.push_telemetry_multivariate(path_name, value)
+            elif value > 1.5:
                 self.push_telemetry(path_name, value)
             else:
                 self.push_telemetry_utilization(path_name, value)

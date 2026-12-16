@@ -76,9 +76,11 @@ class FakePathMonitor:
     """Giả lập PathMonitor không mở thread/ping thật."""
 
     def __init__(self, initial_states: Dict[str, PathState] | None = None):
+        # MPLS has lowest utilization (10%) to be preferred for real_time initially
+        # 5G at 15%, INET at 20%
         self._states: Dict[str, PathState] = initial_states or {
-            "MPLS": PathState(name="MPLS", status=PathStatus.UP, latency_ms=20.0, jitter_ms=2.0, loss_pct=0.1, bandwidth_mbps=30.0),
-            "FIVEG": PathState(name="FIVEG", status=PathStatus.UP, latency_ms=15.0, jitter_ms=5.0, loss_pct=0.3, bandwidth_mbps=40.0),
+            "MPLS": PathState(name="MPLS", status=PathStatus.UP, latency_ms=20.0, jitter_ms=2.0, loss_pct=0.1, bandwidth_mbps=10.0),
+            "FIVEG": PathState(name="FIVEG", status=PathStatus.UP, latency_ms=15.0, jitter_ms=5.0, loss_pct=0.3, bandwidth_mbps=30.0),
             "INET": PathState(name="INET", status=PathStatus.UP, latency_ms=40.0, jitter_ms=10.0, loss_pct=0.5, bandwidth_mbps=20.0),
         }
         self.on_state_change = None

@@ -206,10 +206,10 @@ def configure_wan_ips_and_netem(wan_links: dict):
             gw_host.cmd(f'sysctl -w net.ipv4.conf.{gw_intf}.rp_filter=0 2>/dev/null')
 
             # tc netem trên GW egress (gói tin ra khỏi GW → WAN switch)
-            # _apply_netem(gw_host, gw_intf, delay, jitter, loss, bw, corr)  # cmt phần tạo lưu lượng ảo / đặc tính mạng
+            _apply_netem(gw_host, gw_intf, delay, jitter, loss, bw, corr)
 
             # tc netem trên WAN switch egress → GW (reverse path)
-            # _apply_netem(sw, sw_intf, delay, jitter, loss, bw, corr)  # cmt phần tạo lưu lượng ảo / đặc tính mạng
+            _apply_netem(sw, sw_intf, delay, jitter, loss, bw, corr)
 
         info(f'[WAN] {path_name} ✓\n')
 
@@ -219,29 +219,53 @@ def _apply_netem(host, intf: str,
                  loss_pct: float, bw_mbps: int,
                  corr_pct: int = 25):
     """
-    Áp dụng tc netem + tbf (token bucket filter) trên 1 interface.
-    HTB (hierarchy): root tbf → child netem (kết hợp bandwidth limit + delay/loss).
+    Áp dụng tc qdisc với thứ tự QoS đúng:
+    HTB (root, bandwidth limit) → fq_codel (fair queuing) → netem (delay/jitter/loss)
+
+    Đây là thứ tự đúng: bandwidth shaping → fair queuing → impairment emulation
     """
     # Xóa qdisc cũ
     host.cmd(f'tc qdisc del dev {intf} root 2>/dev/null')
 
-    # Áp dụng: netem với bandwidth limit
-    # Dùng netem trực tiếp với rate (Linux 4.x+ hỗ trợ rate trong netem)
+    # HTB root: bandwidth limit (class 1:1)
+    host.cmd(
+        f'tc qdisc add dev {intf} root handle 1: htb default 10'
+    )
+    host.cmd(
+        f'tc class add dev {intf} parent 1: classid 1:1 htb rate {bw_mbps}mbit ceil {bw_mbps}mbit'
+    )
+    host.cmd(
+        f'tc class add dev {intf} parent 1:1 classid 1:10 htb rate {bw_mbps}mbit ceil {bw_mbps}mbit'
+    )
+
+    # fq_codel leaf: fair queuing + AQM (attached to class 1:10)
+    host.cmd(
+        f'tc qdisc add dev {intf} parent 1:10 handle 10: fq_codel'
+    )
+
+    # netem as child of fq_codel: delay/jitter/loss emulation
+    # netem must be leaf, so attach to fq_codel
     cmd = (
-        f'tc qdisc add dev {intf} root handle 1: '
-        f'netem '
-        f'delay {delay_ms}ms {jitter_ms}ms {corr_pct}% '
-        f'loss {loss_pct}% '
-        f'rate {bw_mbps}mbit'
+        f'tc qdisc add dev {intf} parent 10: handle 100: '
+        f'netem delay {delay_ms}ms {jitter_ms}ms {corr_pct}% loss {loss_pct}%'
     )
     result = host.cmd(cmd)
 
     if 'Error' in result or 'error' in result:
-        # Fallback: netem không có rate (kernel cũ)
+        # Fallback: simpler HTB + netem (no fq_codel)
+        host.cmd(f'tc qdisc del dev {intf} root 2>/dev/null')
         host.cmd(
-            f'tc qdisc add dev {intf} root handle 1: '
-            f'netem delay {delay_ms}ms {jitter_ms}ms '
-            f'loss {loss_pct}%'
+            f'tc qdisc add dev {intf} root handle 1: htb default 10'
+        )
+        host.cmd(
+            f'tc class add dev {intf} parent 1: classid 1:1 htb rate {bw_mbps}mbit ceil {bw_mbps}mbit'
+        )
+        host.cmd(
+            f'tc class add dev {intf} parent 1:1 classid 1:10 htb rate {bw_mbps}mbit ceil {bw_mbps}mbit'
+        )
+        host.cmd(
+            f'tc qdisc add dev {intf} parent 1:10 handle 10: '
+            f'netem delay {delay_ms}ms {jitter_ms}ms {corr_pct}% loss {loss_pct}%'
         )
 
 

@@ -74,7 +74,7 @@ class ProactiveEngine:
     def __init__(
         self,
         model_dir: str = "data/proactive/models",
-        window_size: int = 6,
+        window_size: int = 12,
         capacity_mbps: Optional[Dict[str, float]] = None,
         lstm_interval: float = 10.0,    # Chạy LSTM mỗi N giây
         holddown_realtime: int = 60,

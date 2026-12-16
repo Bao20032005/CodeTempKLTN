@@ -17,7 +17,7 @@ Tính năng cốt lõi:
   - Huấn luyện cơ sở trên Miền Nguồn (Source Domain - Big Data).
   - Transfer Learning / Fine-tuning sang Miền Đích (Target Domain - Small Sample Size)
     bằng cách đóng băng tầng cơ sở (Layer Freezing) và tinh chỉnh tầng trên.
-  - Cửa sổ trượt W=6 bước (60s), dự báo trước H=2 bước (20s).
+  - Cửa sổ trượt W=12 bước (120s), dự báo trước H=2 bước (20s).
 =============================================================================
 """
 

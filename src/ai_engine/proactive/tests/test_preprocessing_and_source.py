@@ -136,15 +136,15 @@ class TestPreprocessingPipelineAndInference:
         trainer = LSTMTrainer(max_epochs=2, output_dir=str(tmp_path), batch_size=8, preset="paper")
         trainer.train(series, path_name="mpls")
 
-        predictor = BandwidthPredictor(model_dir=str(tmp_path), window_size=6)
+        predictor = BandwidthPredictor(model_dir=str(tmp_path), window_size=12)
         assert not predictor.is_mock_mode
 
         # Push một cửa sổ hằng số 0.8 (nếu gọi nhầm fit_transform trên hằng số sẽ ra toàn 0.0!)
-        for _ in range(6):
+        for _ in range(12):
             predictor.push_telemetry_utilization("mpls", 0.8)
         pred_high, _ = predictor.predict_one("mpls")
 
-        for _ in range(6):
+        for _ in range(12):
             predictor.push_telemetry_utilization("mpls", 0.2)
         pred_low, _ = predictor.predict_one("mpls")
 

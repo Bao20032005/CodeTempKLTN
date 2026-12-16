@@ -63,7 +63,7 @@ class SDWANController:
     def __init__(self,
                  mininet_gws: dict = None,
                  probe_interval: float = 3.0,
-                 control_interval: float = 5.0,
+                 control_interval: float = 10.0,  # Phase 2: sync with LSTM 10s/step
                  api_port: int = 7070,
                  enable_proactive: bool = True,
                  proactive_model_dir: Optional[str] = None,
@@ -130,7 +130,7 @@ class SDWANController:
                 model_dir=proactive_model_dir or default_model_dir,
                 window_size=12,  # Phase 1: W=12
                 capacity_mbps=self.capacity_mbps,
-                lstm_interval=max(float(control_interval), 10.0),
+                lstm_interval=control_interval,  # Phase 2: sync with control loop (10s)
             )
             if enable_proactive else None
         )
@@ -266,6 +266,53 @@ class SDWANController:
 
         return path_status, path_loss, bw_telemetry
 
+    def _log_lstm_predictions(self, predictions: dict, telemetry: dict):
+        """Log LSTM predictions to JSONL for live evaluation.
+
+        Logs: timestamp, path, actual_util, pred_util_t+20s, pre_congestion_flag, action
+        """
+        import json
+        from pathlib import Path
+
+        log_dir = Path("data/logs")
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_file = log_dir / "lstm_live_predictions.jsonl"
+
+        ts = time.time()
+        admission_flags = self.proactive.admission.get_flags() if self.proactive else {}
+
+        for path_name, (pred_util, pred_flag) in predictions.items():
+            # Get actual utilization from telemetry
+            actual_util = 0.0
+            if path_name in telemetry:
+                if isinstance(telemetry[path_name], dict):
+                    actual_util = telemetry[path_name].get('utilization', 0.0)
+                else:
+                    actual_util = telemetry[path_name]
+
+            # Determine action taken for this path
+            action = "NONE"
+            for flow_type, flow in self.managed_flows.items():
+                if flow.current_path == path_name:
+                    action = "ACTIVE"
+                    break
+
+            log_entry = {
+                "timestamp": ts,
+                "path": path_name,
+                "actual_utilization": round(actual_util, 4),
+                "predicted_utilization_t+20s": round(pred_util, 4),
+                "pre_congestion_flag": pred_flag,
+                "admission_flag": admission_flags.get(path_name, False),
+                "action": action,
+            }
+
+            try:
+                with open(log_file, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(log_entry) + "\n")
+            except Exception as e:
+                logger.debug(f"Failed to write JSONL log: {e}")
+
     def _apply_steering(self, flow_type: str, ctrl_path: str) -> bool:
         """Áp dụng chuyển tuyến theo steering_mode ('pbr' theo DSCP hoặc 'primary')."""
         if not self.steerer:
@@ -303,7 +350,9 @@ class SDWANController:
         """Thực thi 1 chu kỳ MAPE-K (tách riêng để test standalone không cần sleep)."""
         states = self.monitor.get_all_states()
 
-        # Phase 1: Multivariate telemetry collection
+        # Phase 2: Multivariate telemetry collection (initialized before if-block to avoid UnboundLocalError)
+        multivariate_telemetry = {}
+
         if self.mininet_gws:
             # Get probe host and interfaces for multivariate scraping
             probe_site = 'BL' if 'BL' in self.mininet_gws else next(iter(self.mininet_gws))
@@ -325,26 +374,49 @@ class SDWANController:
             }
 
             # Collect multivariate metrics for each path
-            multivariate_telemetry = {}
             for path_name in ['MPLS', 'FIVEG', 'INET']:
                 proactive_name = path_name.lower() if path_name != 'FIVEG' else '5g'
                 intf = source_intfs.get(path_name)
                 target_ip = probe_targets.get(path_name)
-                if probe_host and intf and target_ip:
-                    metrics = self.multi_metric_scraper.scrape(
-                        probe_host, path_name, intf, target_ip,
-                        probe_count=2, timeout_s=1
-                    )
-                    # Only use metrics if utilization is valid (> 0)
-                    if metrics.get('utilization', 0) > 0:
-                        # Store for proactive engine (uses lowercase names: mpls, 5g, inet)
-                        multivariate_telemetry[proactive_name] = metrics
-                        # Also update state for policy engine
-                        if path_name in states:
-                            states[path_name].bandwidth_mbps = metrics['utilization'] * self.capacity_mbps.get(proactive_name, 100.0)
-                            states[path_name].latency_ms = metrics['delay_ms']
-                            states[path_name].jitter_ms = metrics['jitter_ms']
-                            states[path_name].loss_pct = metrics['loss_pct']
+
+                # Get latency/jitter/loss from PathMonitor (avoid duplicate ping)
+                path_state = states.get(path_name)
+                pm_latency = getattr(path_state, 'latency_ms', -1.0) if path_state else -1.0
+                pm_jitter = getattr(path_state, 'jitter_ms', -1.0) if path_state else -1.0
+                pm_loss = getattr(path_state, 'loss_pct', 0.0) if path_state else 0.0
+                pm_status = getattr(path_state, 'status', PathStatus.UNKNOWN) if path_state else PathStatus.UNKNOWN
+                pm_bw_mbps = getattr(path_state, 'bandwidth_mbps', 0.0) if path_state else 0.0
+
+                # Only scrape bandwidth if path is UP
+                if probe_host and intf and target_ip and pm_status == PathStatus.UP:
+                    # Get bandwidth utilization from passive counters
+                    bw_mbps = self.multi_metric_scraper._calc_bandwidth_mbps(probe_host, intf, path_name)
+
+                    # Fallback to PathMonitor's bandwidth if passive scraping returns 0 (e.g., test with FakeGW)
+                    if bw_mbps == 0.0 and pm_bw_mbps > 0:
+                        bw_mbps = pm_bw_mbps
+
+                    capacity_map = {'MPLS': 100.0, 'FIVEG': 200.0, 'INET': 100.0}
+                    capacity = capacity_map.get(path_name, 100.0)
+                    utilization = min(bw_mbps / capacity, 1.0) if capacity > 0 else 0.0
+
+                    # Use PathMonitor's latency/jitter/loss (avoid duplicate ping)
+                    metrics = {
+                        'utilization': utilization,
+                        'jitter_ms': pm_jitter if pm_jitter >= 0 else 0.0,
+                        'loss_pct': pm_loss if pm_loss >= 0 else 0.0,
+                        'delay_ms': pm_latency if pm_latency >= 0 else 0.0,
+                    }
+
+                    # Phase 2: Push telemetry even when utilization == 0 (steady-state matters)
+                    multivariate_telemetry[proactive_name] = metrics
+
+                    # Also update state for policy engine
+                    if path_name in states:
+                        states[path_name].bandwidth_mbps = metrics['utilization'] * self.capacity_mbps.get(proactive_name, 100.0)
+                        states[path_name].latency_ms = metrics['delay_ms']
+                        states[path_name].jitter_ms = metrics['jitter_ms']
+                        states[path_name].loss_pct = metrics['loss_pct']
 
         decisions = self.policy.evaluate_all_traffic(states)
         self.last_decisions = {tc.value: path for tc, path in decisions.items()}
@@ -357,22 +429,17 @@ class SDWANController:
 
         path_status, path_loss, bw_telemetry = self._build_proactive_path_inputs(states)
 
-        # Phase 1: Push multivariate telemetry to proactive engine (fallback to univariate if invalid)
-        use_multivariate = False
+        # Phase 2: Push multivariate telemetry to proactive engine (push even when utilization == 0)
         if multivariate_telemetry:
-            # Check if at least one path has valid utilization > 0
-            valid_metrics = any(
-                m.get('utilization', 0) > 0 for m in multivariate_telemetry.values()
-            )
-            if valid_metrics:
-                self.proactive.push_telemetry_multivariate(multivariate_telemetry)
-                use_multivariate = True
-
-        if not use_multivariate and bw_telemetry:
+            self.proactive.push_telemetry_multivariate(multivariate_telemetry)
+        elif bw_telemetry:
             # Fallback to univariate
             self.proactive.push_telemetry(bw_telemetry)
 
-        self.proactive.force_lstm_predict()
+        predictions = self.proactive.force_lstm_predict()
+
+        # Phase 2: JSONL logging for live evaluation
+        self._log_lstm_predictions(predictions, multivariate_telemetry or bw_telemetry)
 
         reactive_targets = {
             'real_time': decisions.get(TrafficClass.VOIP),
