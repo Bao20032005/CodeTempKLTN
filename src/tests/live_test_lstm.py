@@ -158,7 +158,8 @@ def test_lstm_predictions():
 
     preds = pred.get("predictions", {})
     flags = pred.get("flags", {})
-    print_info(f"Predictions: {json.dumps({k: f'{v[\"predicted_utilization\"]:.2%}' for k,v in preds.items()})}")
+    pred_str = json.dumps({k: f"{v['predicted_utilization']:.2%}" for k, v in preds.items()})
+    print_info(f"Predictions: {pred_str}")
     print_info(f"PRE-CONGESTION flags: {flags}")
 
     # Check JSONL log
