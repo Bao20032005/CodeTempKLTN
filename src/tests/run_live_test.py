@@ -4,7 +4,7 @@ Live Test Runner - Orchestrates full end-to-end test
 =====================================================
 Chạy script này để tự động:
   1. Aggressive cleanup (mn -c + kill processes + delete veth)
-  2. Start Mininet + SDWAN Controller together (Phase 10 --no-cli)
+  2. Start Mininet + SDWAN Controller together (Phase 10 --daemon)
   3. Wait for OSPF convergence + Controller ready
   4. Run comprehensive tests
   5. Cleanup
@@ -66,44 +66,41 @@ class LiveTestRunner:
 
         self.aggressive_cleanup()
 
-        # Start enterprise_topo.py with --phase 10 --no-cli
+        # Start enterprise_topo.py with --phase 10 --daemon
         # This starts Mininet AND SDWANController together with mininet_gws
+        # and keeps running until Ctrl+C
         self.topo_proc = subprocess.Popen(
             ["sudo", "-E", PYTHON, "topology/enterprise_topo.py",
-             "--phase=10", "--no-cli"],
+             "--phase=10", "--daemon"],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1
         )
 
-        # Wait for "SD-WAN Controller active" and Mininet ready
+        # Wait for "SD-WAN Controller active"
         print("Waiting for Mininet + Controller to start...")
-        topo_ready = False
         controller_ready = False
         start_time = time.time()
 
         for line in self.topo_proc.stdout:
             print(f"  [Topo] {line.strip()}")
-            if "mininet>" in line or "CLI ready" in line:
-                print("✅ Mininet CLI ready")
-                topo_ready = True
             if "SD-WAN Controller active" in line or "REST API started" in line:
                 print("✅ SDWAN Controller active")
                 controller_ready = True
             if "Error creating interface pair" in line or "RTNETLINK answers: File exists" in line:
                 print("❌ Interface conflict detected!")
-            if topo_ready and controller_ready:
+            if controller_ready:
                 break
-            if time.time() - start_time > 120:
-                print("❌ Startup timeout (120s)")
+            if time.time() - start_time > 180:
+                print("❌ Startup timeout (180s)")
                 break
 
-        if not (topo_ready and controller_ready):
-            print("❌ Topology or Controller failed to start")
+        if not controller_ready:
+            print("❌ Controller failed to start")
             if self.topo_proc:
                 self.topo_proc.terminate()
-            raise RuntimeError("Topology/Controller startup failed")
+            raise RuntimeError("Controller startup failed")
 
         # Wait for OSPF convergence
         print("Waiting for OSPF convergence (30s)...")
@@ -151,9 +148,10 @@ class LiveTestRunner:
         """Clean up processes"""
         print("\nCleaning up...")
         if self.topo_proc:
-            self.topo_proc.terminate()
+            # Send SIGINT (Ctrl+C) to trigger proper cleanup in enterprise_topo.py
+            self.topo_proc.send_signal(signal.SIGINT)
             try:
-                self.topo_proc.wait(timeout=10)
+                self.topo_proc.wait(timeout=15)
             except:
                 self.topo_proc.kill()
         self.aggressive_cleanup()

@@ -32,6 +32,7 @@ import argparse
 import sys
 import os
 import subprocess
+import time
 
 from mininet.net import Mininet
 from mininet.node import OVSSwitch, OVSController
@@ -333,6 +334,10 @@ def main():
         '--test-pingall', action='store_true',
         help='Chạy pingall và in kết quả rồi thoát'
     )
+    parser.add_argument(
+        '--daemon', action='store_true',
+        help='Chạy nền (giữ network sống cho đến khi Ctrl+C) - dùng cho test tự động'
+    )
     args = parser.parse_args()
 
     setLogLevel('info')
@@ -360,6 +365,14 @@ def main():
         if not args.no_cli:
             info('\n[CLI] Mở Mininet CLI. Gõ "exit" để thoát.\n')
             CLI(topo.net)
+        elif args.daemon:
+            info('\n[DAEMON] Network running. Press Ctrl+C to stop.\n')
+            # Keep running until interrupted
+            try:
+                while True:
+                    time.sleep(1)
+            except KeyboardInterrupt:
+                info('\n[DAEMON] Interrupted by user\n')
 
     except KeyboardInterrupt:
         info('\n[NET] Interrupted by user\n')
