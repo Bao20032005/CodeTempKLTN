@@ -205,10 +205,11 @@ def configure_wan_ips_and_netem(wan_links: dict):
             gw_host.cmd('sysctl -w net.ipv4.conf.default.rp_filter=0 2>/dev/null')
             gw_host.cmd(f'sysctl -w net.ipv4.conf.{gw_intf}.rp_filter=0 2>/dev/null')
 
-            # tc netem trên GW egress (gói tin ra khỏi GW → WAN switch)
-            _apply_netem(gw_host, gw_intf, delay, jitter, loss, bw, corr)
+            # CHỈ áp dụng netem trên WAN switch (provider edge) - TRÁNH double delay
+            # GW host KHÔNG áp dụng netem để RTT không bị nhân 2
+            # _apply_netem(gw_host, gw_intf, delay, jitter, loss, bw, corr)  # DISABLED
 
-            # tc netem trên WAN switch egress → GW (reverse path)
+            # tc netem trên WAN switch egress (cả 2 chiều: GW→switch và switch→GW)
             _apply_netem(sw, sw_intf, delay, jitter, loss, bw, corr)
 
         info(f'[WAN] {path_name} ✓\n')
@@ -308,11 +309,8 @@ def apply_fault_to_path(wan_links: dict, path_name: str,
             sw      = link_info['sw']
             sw_intf = link_info['sw_intf']
 
-            _apply_netem(
-                gw_host, gw_intf,
-                preset['delay_ms'], preset['jitter_ms'],
-                preset['loss_pct'], preset['bandwidth_mbps']
-            )
+            # CHỈ áp dụng netem trên WAN switch (tránh double delay)
+            # _apply_netem(gw_host, gw_intf, ...)  # DISABLED
             _apply_netem(
                 sw, sw_intf,
                 preset['delay_ms'], preset['jitter_ms'],
@@ -335,12 +333,8 @@ def restore_path(wan_links: dict, path_name: str):
         # Bring up nếu bị down
         gw_host.cmd(f'ip link set {gw_intf} up')
 
-        # Restore netem
-        _apply_netem(
-            gw_host, gw_intf,
-            profile['delay_ms'], profile['jitter_ms'],
-            profile['loss_pct'], profile['bandwidth_mbps']
-        )
+        # Restore netem (CHỈ trên WAN switch - tránh double delay)
+        # _apply_netem(gw_host, gw_intf, ...)  # DISABLED
         _apply_netem(
             sw, sw_intf,
             profile['delay_ms'], profile['jitter_ms'],
