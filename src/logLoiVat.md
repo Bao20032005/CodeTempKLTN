@@ -241,3 +241,81 @@ Theo kiến trúc thực tế của dự án, phân hệ SDN Controller sử d�
    - MPLS congestion fault: delay 200ms, loss 20%, bw 5Mbps → LSTM PRE-CONGESTION → Steer VoIP sang 5G ✅
    - Hold-down timer 60s chống flapping ✅
    - Emergency override unlock khi loss > 30% ✅
+
+---
+
+## 8. Sửa Lỗi Load Scaler Pickle — NumPy 2.x Compatibility (`2026-12-16`)
+
+**Ngày cập nhật:** 2026-12-16  
+**Phạm vi:** Khắc phục lỗi `No module named 'numpy._core.numeric'` khi load file `scaler_*.pkl` do numpy version mismatch.
+
+### 8.1. Triệu Chứng & Nguyên Nhân Gốc Rễ
+
+1. **Lỗi khi khởi động SDWANController:**
+   ```
+   [Predictor] Lỗi load scaler /data/proactive/models/scaler_mpls.pkl: No module named 'numpy._core.numeric'
+   [Predictor] Lỗi load scaler /data/proactive/models/scaler_5g.pkl: No module named 'numpy._core.numeric'
+   [Predictor] Lỗi load scaler /data/proactive/models/scaler_inet.pkl: No module named 'numpy._core.numeric'
+   ```
+
+2. **Nguyên nhân:** File `.pkl` được tạo bằng numpy 1.x (chứa sklearn MinMaxScaler với internal numpy arrays). NumPy 2.x đã loại bỏ module `numpy._core.numeric` → unpickle thất bại.
+
+3. **Tác động:** BandwidthPredictor không load được scaler → chạy ở mock mode thay vì dùng model thật.
+
+### 8.2. Giải Pháp
+
+Tạo script `retrain_scalers.py` đọc lại dữ liệu gốc (`wan_mpls.csv`, `wan_5g.csv`, `wan_inet.csv`), fit lại `MultiChannelPreprocessor` với numpy/sklearn hiện tại, và lưu lại `scaler_*.pkl` mới.
+
+**Config quan trọng (giống Phase 1):**
+- `mad_n=100.0` (tắt MAD clipping cho utilization — tránh kẹp upper bound ở 39.8%)
+- Multivariate 4 features: utilization, jitter_ms, loss_pct, delay_ms
+- Window size = 12, horizon = 2
+
+### 8.3. File Tạo Mới
+
+| File | Mô tả |
+|------|-------|
+| `ai_engine/proactive/retrain_scalers.py` | Script regenerate 3 file scaler từ CSV gốc |
+
+### 8.4. Kết Quả Chạy Script
+
+```
+=== Regenerating scaler for mpls ===
+Loaded shape: (60480, 4)
+Utilization range: 0.2361 - 0.9900
+Jitter range: 0.50 - 18.51
+Loss range: 0.0000 - 5.5226
+Delay range: 6.12 - 95.52
+[OK] Saved to: scaler_mpls.pkl
+
+=== Regenerating scaler for 5g ===
+Utilization range: 0.0143 - 0.7324
+Jitter range: 0.50 - 132.88
+Loss range: 0.0000 - 8.1548
+Delay range: 1.00 - 192.91
+[OK] Saved to: scaler_5g.pkl
+
+=== Regenerating scaler for inet ===
+Utilization range: 0.2481 - 0.9900
+Jitter range: 0.50 - 37.00
+Loss range: 0.0000 - 6.0965
+Delay range: 9.31 - 163.28
+[OK] Saved to: scaler_inet.pkl
+
+Result: 3/3 scalers regenerated successfully
+```
+
+### 8.5. Verify Fix
+
+```bash
+python3 -c "from ai_engine.proactive.bandwidth_predictor import BandwidthPredictor; p = BandwidthPredictor(); print('Models:', list(p._models.keys())); print('Scalers:', list(p._scalers.keys()))"
+# Output:
+# Models loaded: ['mpls', '5g', 'inet']
+# Scalers loaded: ['mpls', '5g', 'inet']
+```
+
+### 8.6. Lưu Ý
+
+- **Không cần retrain model LSTM (.pt)** — chỉ scaler (.pkl) bị version mismatch.
+- Scaler mới có `data_max[0] = 0.99` (mpls), `0.732` (5g), `0.99` (inet) — cho phép inference scale đúng dải dữ liệu train.
+- Nếu sau này nâng cấp numpy/sklearn nữa, chỉ cần chạy lại `retrain_scalers.py`.
