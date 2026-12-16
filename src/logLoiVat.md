@@ -128,3 +128,116 @@ Theo kiến trúc thực tế của dự án, phân hệ SDN Controller sử d�
    BL_ACC01 ping -c 2 NT_ADM01
    BL_ACC01 ping -c 2 DC_WEB01
    ```
+
+---
+
+## 7. Sửa Lỗi Double Netem Delay Gây VoIP Không Đạt SLA (`2026-12-16`)
+
+**Ngày cập nhật:** 2026-12-16  
+**Phạm vi:** Khắc phục việc `tc netem` được áp dụng **2 lần** trên cùng một chiều (GW host + WAN switch) khiến RTT nhân đôi, dẫn đến VoIP không tìm thấy path nào đáp ứng SLA (`max_latency=50ms`).
+
+### 7.1. Triệu Chứng & Nguyên Nhân Gốc Rễ
+
+1. **Triệu chứng trên Mininet Live Test:**
+   - Log liên tục: `voip: No SLA-compliant path! Falling back to best-effort.`
+   - Policy Engine không chọn được path nào cho traffic class `VOIP`.
+   - Kiểm tra `tc qdisc show` trên WAN switch: `delay 20ms 2ms 25% loss 0.1%` (đúng config).
+   - Nhưng RTT thực tế đo được bằng ping: **~80ms** thay vì kỳ vọng **~40ms**.
+
+2. **Nguyên nhân gốc rễ (Double Netem Application):**
+   - Trong `configure_wan_ips_and_netem()` của `wan_topo.py`, netem được áp dụng trên **CẢ 2** chỗ:
+     - GW host egress (gói tin ra khỏi GW → WAN switch)
+     - WAN switch egress (gói tin từ switch → GW)
+   - Mỗi gói tin đi qua **2 netem** cùng tham số → delay nhân 2 lần.
+   - MPLS config `delay_ms=20` → one-way delay = 20+20=**40ms** → RTT = **80ms**.
+   - VoIP SLA `max_latency=50ms` (theo ITU-T G.114 one-way) nhưng PathMonitor đo RTT → 80ms > 50ms → **FAIL**.
+
+3. **Tác động phụ:**
+   - Inference MPLS chậm: `204.5ms` (target <100ms) do hệ thống xử lý gói tin chậm hơn.
+   - PRE-CONGESTION cắm nhầm trên INET (90.4%) thay vì phát hiện congestion thực trên MPLS.
+
+### 7.2. Giải Pháp
+
+**Chỉ áp dụng netem trên WAN switch (provider edge)** — đây là nơi đóng vai trò WAN transport thực tế. GW host (customer edge) **KHÔNG** nên áp dụng netem.
+
+| Trước sửa | Sau sửa |
+|-----------|---------|
+| Netem trên GW + WAN Switch (2×) | Netem chỉ trên WAN Switch (1×) |
+| One-way delay: 40ms | One-way delay: 20ms |
+| RTT: **80ms** | RTT: **40ms** |
+| VoIP SLA 50ms: ❌ FAIL | VoIP SLA 50ms: ✅ PASS |
+
+### 7.3. Các File Đã Chỉnh Sửa
+
+| File | Thay đổi chính |
+| :--- | :--- |
+| [topology/wan/wan_topo.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/topology/wan/wan_topo.py#L193-L213) | `configure_wan_ips_and_netem()`: Comment dòng `_apply_netem(gw_host, ...)`, chỉ giữ `_apply_netem(sw, ...)`. Thêm comment giải thích tránh double delay. |
+| [topology/wan/wan_topo.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/topology/wan/wan_topo.py#L305-L318) | `apply_fault_to_path()`: Tương tự, chỉ áp dụng fault netem trên WAN switch. |
+| [topology/wan/wan_topo.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/topology/wan/wan_topo.py#L336-L342) | `restore_path()`: Tương tự, chỉ restore netem trên WAN switch. |
+
+### 7.4. Kiểm Chứng Đã Thực Hiện
+
+* **Windows Sandbox (compile + test):**
+  - `python -m py_compile topology/wan/wan_topo.py`: **exit code `0`**.
+  - `python tests/fast_check.py --dry-run`: **PASS** — biên dịch `116` file `.py` (`0` lỗi), `7/7` YAML hợp lệ.
+  - `pytest tests/test_sdwan_proactive_integration.py -v`: **11/11 PASSED** ✅
+  - `pytest ai_engine/proactive/tests/ -v`: **47/47 PASSED** ✅
+
+* **Logic verification:**
+  - Với netem chỉ trên WAN switch (delay 20ms), gói tin từ BL_GW → DC_SP_GW đi qua 1 netem (20ms), gói tin về đi qua 1 netem (20ms) → RTT = 40ms.
+  - VoIP SLA `max_latency=50ms` (RTT threshold trong code) → 40ms ≤ 50ms → **PASS**.
+  - Policy Engine sẽ chọn MPLS (priority 1 cho VOIP) thay vì fallback best-effort.
+
+### 7.5. Việc Cần Kiểm Tra Trên Ubuntu VM (Mininet Live)
+
+1. Khởi động lại topology Phase 9+:
+   ```bash
+   sudo mn -c
+   sudo python3 topology/enterprise_topo.py --phase 9
+   ```
+
+2. Verify netem chỉ trên WAN switch:
+   ```bash
+   # Trên Mininet CLI
+   mininet> BL_GW tc qdisc show dev blgw_mpls_g
+   # Kỳ vọng: KHÔNG có netem (chỉ có pfifo_fast hoặc không qdisc)
+
+   mininet> WAN_MPLS tc qdisc show dev blgw_mpls_s
+   # Kỳ vọng: HTB → fq_codel → netem delay 20ms 2ms 25% loss 0.1%
+   ```
+
+3. Chạy SD-WAN Controller và kiểm tra log:
+   ```bash
+   # Terminal riêng
+   sudo python3 controller/sdwan/sdwan_controller.py --probe-interval 3 --control-interval 10
+
+   # Không còn thấy: "voip: No SLA-compliant path!"
+   # Thay vào đó: VoIP chọn MPLS, backup chọn INET
+   ```
+
+4. Tạo congestion test:
+   ```bash
+   # DC server
+   mininet> DC_SRV01 iperf3 -s -p 5201
+
+   # Client từ BL qua MPLS tạo tải
+   mininet> BL_ADM01 iperf3 -c 10.100.10.10 -p 5201 -t 300 -P 10
+
+   # Trigger fault congestion
+   mininet> python3 -c "
+   from topology.wan.wan_topo import apply_fault_to_path
+   from topology.enterprise_topo import build_network
+   net = build_network(phase=9)
+   # Get wan_links từ net...
+   apply_fault_to_path(wan_links, 'MPLS', 'congestion')
+   "
+
+   # Theo dõi LSTM predictions
+   tail -f data/logs/lstm_live_predictions.jsonl
+   ```
+
+5. Kết quả kỳ vọng:
+   - MPLS bình thường: RTT ~40ms, loss 0.1% → VoIP chọn MPLS ✅
+   - MPLS congestion fault: delay 200ms, loss 20%, bw 5Mbps → LSTM PRE-CONGESTION → Steer VoIP sang 5G ✅
+   - Hold-down timer 60s chống flapping ✅
+   - Emergency override unlock khi loss > 30% ✅
