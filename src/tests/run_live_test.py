@@ -23,6 +23,9 @@ import threading
 import signal
 from pathlib import Path
 
+# Use the current Python executable (should be from venv)
+PYTHON = sys.executable
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 class LiveTestRunner:
@@ -37,12 +40,12 @@ class LiveTestRunner:
         print(f"Starting Mininet Phase {phase}...")
         print(f"{'='*60}")
 
-        # Clean previous
+        # Clean previous - use sudo without -E for mn -c (doesn't need venv)
         subprocess.run(["sudo", "mn", "-c"], capture_output=True)
 
-        # Start topology
+        # Start topology with SAME python executable (venv)
         self.mininet_proc = subprocess.Popen(
-            ["sudo", "-E", "python3", "topology/enterprise_topo.py", f"--phase={phase}"],
+            ["sudo", "-E", PYTHON, "topology/enterprise_topo.py", f"--phase={phase}"],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -68,7 +71,7 @@ class LiveTestRunner:
         print(f"{'='*60}")
 
         self.controller_proc = subprocess.Popen(
-            ["sudo", "-E", "python3", "controller/sdwan/sdwan_controller.py",
+            ["sudo", "-E", PYTHON, "controller/sdwan/sdwan_controller.py",
              "--probe-interval", "3", "--control-interval", "10"],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -92,7 +95,7 @@ class LiveTestRunner:
         print(f"{'='*60}")
 
         result = subprocess.run(
-            ["sudo", "-E", "python3", "tests/live_test_lstm.py"],
+            ["sudo", "-E", PYTHON, "tests/live_test_lstm.py"],
             capture_output=True,
             text=True,
             timeout=300
