@@ -1,0 +1,753 @@
+KIẾN TRÚC HỆ THỐNG TOÀN DIỆN
+Tự Phục Hồi (Self-Healing)Trong Mạng SDN / SD-WAN
+Tài liệu tổng hợp kiến trúc • Phục vụ Project Manager, Business Analyst (BA) và Coder / Kỹ sư hệ thống
+Đối tượng & Mục tiêu tài liệu: Tài liệu hợp nhất góc nhìn quản trị (Project Manager), nghiệp vụ/luồng xử lý (Business Analyst) và thiết kế kỹ thuật/mã nguồn (Coder) cho hệ thống mạng doanh nghiệp tự phục hồi SDN/SD-WAN sử dụng vòng lặp MAPE-K, kết hợp nhánh Tiền phát (Pure-LSTM + Transfer Learning) và nhánh Hậu phát (PPO Reinforcement Learning).
+Hướng dẫn đọc nhanh theo vai trò (Role-Based Reading Guide)
+Vai trò
+Trọng tâm quan tâm
+Các mục nên đọc ưu tiên
+Project Manager (PM)
+Phạm vi bài toán, KPI cam kết, tiến độ từng module (~78%), kết quả thực nghiệm (Bảng 6, Bảng 8, 15 thực nghiệm LSTM), roadmap tháng 11–12 & quản trị rủi ro.
+Mục 1, Mục 6, Mục 7, Mục 8
+Business Analyst (BA)
+Bối cảnh 4 site doanh nghiệp & 5 đường WAN, chính sách QoS 5 lớp HTB, luồng xử lý End-to-End 10s, kịch bản nghiệp vụ chi tiết Tiền phát (P1–P4) & Hậu phát (R1–R5), Dữ liệu vào/ra.
+Mục 1, Mục 2, Mục 3, Mục 4, Mục 10
+Coder / AI & Network Engineer
+Kiến trúc 4 lớp, luồng quyết định & thực thi PBR/OpenFlow trong Mục 3.2 & 3.3, hyperparameters PPO, hàm thưởng Severity-Weighted, Closed-Loop Gym Dynamics, Pure-LSTM + TL & bản đồ mã nguồn.
+Mục 2, Mục 3, Mục 4, Mục 5, Mục 8, Mục 9
+Hình 1. Vòng lặp MAPE-K: quan sát → phân tích → lập kế hoạch → thực thi → đo kiểm lại.
+1. Mục đích, Bài toán hệ thống & Bối cảnh Doanh nghiệp
+Hệ thống Self-Healing được thiết kế theo mô hình Vòng lặp điều khiển khép kín (Closed-Loop Assurance / MAPE-K), đóng vai trò lớp đảm bảo tự động (Assurance Layer) cho Intent-Based Networking (IBN) trên hạ tầng SDN/SD-WAN.
+1.1 Các vấn đề hệ thống giải quyết
+1. Nhược điểm của phản ứng thủ công & Rule-based tĩnh: Trong mạng SDN tập trung, các sự cố đa tầng (đứt liên kết trunk, sập cổng access, xung đột/tràn bảng flow OpenFlow, hoặc quá tải/treo controller) gây mất kết nối end-to-end và tăng packet loss. Giải pháp dựa trên quy tắc tĩnh (Rule-based) thường mất ≥ 45s để xử lý và thiếu cái nhìn tổng thể về sức khỏe controller (CPU, RAM) kết hợp trạng thái Data Plane.
+2. Bài toán nghẽn chủ động & Small Sample Size tại biên SD-WAN:
+• Các đợt bùng nổ lưu lượng (ví dụ: lịch sao lưu dữ liệu) hoặc suy giảm chất lượng liên kết (tăng jitter/packet loss khi link chưa down) làm rớt luồng thời gian thực (VoIP, Video) trước khi hệ thống hậu phát kịp kích hoạt.
+• Các tuyến WAN mới hoặc tuyến dự phòng (5G, LTE) thiếu dữ liệu lịch sử (Cold Start), dẫn đến overfitting nếu huấn luyện mô hình dự báo từ đầu, trong khi thiết bị biên lại không có GPU và yêu cầu độ trễ suy luận < 5ms.
+1.2 Mục tiêu định lượng
+Nhánh Hậu phát (Reactive): Phát hiện, phân loại và khôi phục 4 nhóm sự cố SDN (LINK_FAULT, PORT_FAULT, FLOW_ERROR, FAUCET_RELOAD) với thời gian phục hồi trung bình ≤ 30s (đạt 26 ± 11s trên Base Topology), tỷ lệ mất gói proxy PL_proxy ≤ 3.2%, tỷ lệ lỗi OpenFlow ≤ 0.38 lỗi/bước và độ chính xác chọn hành động > 85%.
+Nhánh Tiền phát (Proactive): Dự báo lưu lượng trước 15–30s trên CPU biên với độ trễ suy luận < 5ms, chủ động điều hướng luồng ưu tiên và triệt tiêu hiện tượng dao động tuyến (route flapping).
+1.3 Vai trò của SDN & SD-WAN trong mô hình doanh nghiệp (Góc nhìn BA & Kiến trúc)
+A. Lớp SDN (Software-Defined Networking — Control Plane)
+Lớp Mặt phẳng Điều khiển do bộ điều khiển Faucet đảm nhiệm, kết nối các switch OpenFlow qua giao thức OpenFlow v1.3 (cổng 6653):
+Chức năng
+Chi tiết kỹ thuật
+Tách biệt Control/Data Plane
+Faucet duy trì Global View toàn mạng, lập trình bảng luồng qua OpenFlow v1.3.
+Thu thập Telemetry
+Prometheus cào số liệu mỗi 10 giây từ Faucet Exporter (:9302), Gauge (:9303), Node Exporter (:9100).
+Phát hiện bất thường
+Vector trạng thái 8 chiều s_t = [Δc_cpu, c_res_mem, c_virt_mem, Δf_sent, Δf_err, f_conn, Δf_disc, p_down].
+Thực thi hành động
+PPO Agent ra lệnh cho Faucet: Reset ports (a=1), Restart switch (a=2), Flow-rule update / Bespoke self-heal (a=3), No-op (a=0).
+Mô phỏng Topology
+Mininet v2.3.0 với 3 quy mô: Base Tree (3 switch / 4 host), Linear (8 switch / 16 host), Fat-tree k=4 (16 switch / 64 host).
+4 nhóm lỗi SDN được xử lý ở nhánh Hậu phát:
+Nhãn lỗi
+Dấu hiệu nhận diện trong Telemetry
+Mô tả sự cố
+LINK_FAULT
+p_down ≥ 4, f_disc ↑, f_sent ↑
+Đứt liên kết inter-switch (trunk).
+PORT_FAULT
+p_down ≈ 2
+Sập cổng switch truy cập (access port).
+FLOW_ERROR
+f_err ≫ 0, CPU ↑
+Xung đột hoặc tràn bảng luồng OpenFlow.
+FAUCET_RELOAD
+f_conn → 0, f_disc ≥ 6
+Controller ngắt kết nối tạm thời / khởi động lại.
+B. Lớp SD-WAN (Software-Defined Wide Area Network — Multi-Site Overlay)
+Lớp Mặt phẳng Dữ liệu Diện rộng kết nối 4 site doanh nghiệp (Bảo Lộc BL, Nha Trang NT, TP.HCM HCM, Data Center DC) qua 5 đường truyền WAN thiết kế trong config/wan_paths.yaml (trong cấu hình runtime hiện tại kích hoạt 3 đường MPLS, FIVEG, INET với subnet 172.16.{10,40,20}.x; VPN và LTE giữ sẵn cấu hình dự phòng):
+Đường truyền WAN
+Giao thức / Thông số Profile
+Mức ưu tiên / Cost
+Kịch bản kiểm thử
+MPLS (172.16.10.x)
+Layer 3 VPN • 100Mbps, delay 20ms, jitter 2ms, loss 0.1%
+Cao nhất (cost=10)
+Kịch bản F04
+5G NR (172.16.40.x)
+Mobile Core • 200Mbps, delay 15ms, jitter 5ms, loss 0.3%
+Cao/Trung bình (cost=15)
+Kịch bản F07
+Internet Broadband (172.16.20.x)
+BGP / OSPF • 100Mbps, delay 40ms, jitter 10ms, loss 0.5%
+Trung bình (cost=30)
+Kịch bản F05
+VPN / IPSec (172.16.50.x)
+IKE / ESP (UDP 500, 4500) • 50Mbps, delay 50ms, loss 0.8%
+Bảo mật (cost=40)
+Kịch bản F08
+LTE (172.16.30.x)
+Backup cuối cùng • 30Mbps, delay 60ms, jitter 15ms, loss 1.0%
+Thấp nhất (cost=50)
+Kịch bản F06
+Các chức năng cốt lõi của SD-WAN Controller (controller/sdwan/sdwan_controller.py):
+Path Steering: Chuyển hướng lưu lượng thông minh theo 2 chế độ (pbr theo DSCP/fwmark và primary route) khi đường truyền chính suy giảm hoặc mang cờ tiền nghẽn.
+QoS Policy (5 lớp HTB trong config/qos.yaml): 1:10 VoIP (30% guaranteed / 80% ceil, DSCP 46/26), 1:20 Database (30% / 70%, DSCP 18), 1:30 Web App (25% / 90%, DSCP 10), 1:40 Mgmt/Telemetry (10% / 30%, DSCP 16), 1:50 Bulk/CCTV (5% / 100%, DSCP 0).
+OSPF Redistribution: Quảng bá routes liên site qua các liên kết WAN 192.168.x.x/30.
+VRRP / Keepalived: Dự phòng tự động L3 gateway giữa cặp thiết bị biên DIST01 ↔ DIST02.
+Vị trí phân tầng trong kiến trúc Intent-Based Networking (IBN):
+[IBN Intent: 100% Reachability & SLA Assurance]                    ↓  [Decision Layer: Proactive LSTM-TL & Reactive PPO Agent]                    ↓  [Control Plane: Faucet SDN Controller & SD-WAN Controller]                    ↓  [Data Plane: Mininet Enterprise Topology + SD-WAN Overlay]                    ↓  [Telemetry Stack: Prometheus (:9091) + Exporters (:9302/:9303/:9100)]
+2. Các thành phần chính (Kiến trúc 4 lớp & Luồng dữ liệu)
+Hình 2. Bốn lớp chức năng và quan hệ dữ liệu/điều khiển giữa các lớp.
+Hệ thống được tổ chức thành 4 lớp chức năng phối hợp theo chu kỳ 10 giây, cùng một môi trường huấn luyện/giả lập ngoại tuyến. Luồng dữ liệu tổng quan đi từ trái sang phải (Left-to-Right Data Flow): Data Plane → Lớp Giám sát & Telemetry → Bộ não AI Agent (2 nhánh Tiền phát & Hậu phát) → Lớp Điều khiển & Thực thi → Data Plane.
+Lớp 1: Data Plane & SD-WAN Overlay
+Hạ tầng chuyển mạch: Các OpenFlow Switch (s1, s2, s3 ở Base Tree Topology; mở rộng lên Linear 8-switch và Fat-tree 16-switch trên Mininet) giao tiếp qua giao thức OpenFlow v1.3.
+Liên kết WAN & Gateway biên: Đa đường truyền nối 4 gateway (BL_GW, NT_DIST01, HCM_DIST01, DC_SP_GW) giữa đường trục chính (MPLS) và các đường phụ/dự phòng (5G, INET, VPN, LTE).
+Lớp 2: Monitoring & Telemetry Stack
+Exporters (Nhánh Hậu phát):
+• Faucet Exporter (:9302): Thu thập mức tiêu thụ CPU (faucet_cpu_seconds_total) và RAM (process_resident_memory_bytes, process_virtual_memory_bytes).
+• Gauge Exporter (:9303) & telemetry_exporter.py: Đọc trạng thái thực tế từ nhân Linux (/sys/class/net/) để lấy of_datapath_connected, of_messages_sent_total, of_errors_total, of_datapath_disconnections_total, port_status_down_total, of_port_status và faucet_dp_status.
+• Node Exporter (:9100): Dự phòng fallback thu thập dung lượng RAM thực và bộ nhớ ảo.
+Probes & Scrapers (Nhánh Tiền phát): PathMonitor (chu kỳ probe_interval = 3.0s) đo latency/jitter/loss/status và PassiveMultiMetricScraper thu thập 4 đặc trưng [utilization, jitter_ms, loss_pct, delay_ms] trên các interface biên.
+Prometheus Server (:9091): Scrape định kỳ mỗi 10 giây và lưu trữ chuỗi thời gian (TSDB).
+Telemetry Collector (ai_engine/telemetry/):
+• PrometheusClient: Truy vấn HTTP API /api/v1/query, có cơ chế retry và fallback về last_known khi mất kết nối tạm thời; query_direct_exporters() đọc thẳng :9303/:9302/:9100 khi không có Prometheus server.
+• FaultLogReader: Đọc fault_log (do Fault Injector ghi) từ cuối lên để xác định nhãn lỗi hiện tại φ_t và thời gian tồn tại δ_t.
+• ContextMetadataParser: Truy vấn per-datapath (qua PromQL hoặc parse_from_text()) để trích xuất vị trí sự cố chi tiết (target_dpid, target_port, error_cookie, disconnected_dpids).
+• VectorAssembler: Hợp nhất thành StateVector 8 chiều (s_t), tách biệt Gauge vs Delta và gắn cờ chất lượng data_quality (OK | PARTIAL | STALE | MISSING | INVALID).
+Lớp 3: Decision & Intelligence Engine (2 nhánh độc lập)
+A. Nhánh Tiền phát — Proactive Engine (ai_engine/proactive/)
+Tiền xử lý & Dự báo (preprocessing.py, lstm_model.py, bandwidth_predictor.py):
+• Pipeline làm sạch 4 bước: MADOutlierFilter (n_sigma=3.0) → KNNTimeSeriesImputer (K=5) → MinMaxScaler [0, 1] (fit trên Train, bật clip_bounds=True khi inference) → Tạo cửa sổ trượt (Sliding Window).
+• Kiến trúc BandwidthLSTM_Torch (EdgeLSTMModel): 2 tầng LSTM (64 hidden units, Dropout 0.2) + Dense(32, ReLU) + Dense(1, Linear), khoảng 52,545 tham số (~200–250KB), suy luận < 5ms trên CPU biên.
+• Transfer Learning (IEEE Access 2022): Pre-train trên miền nguồn giàu dữ liệu (MPLS / int.csv), chuyển giao trọng số sang miền đích ít mẫu (5G, LTE / isp.csv) và fine-tune (hỗ trợ đóng băng tầng LSTM 1).
+Bộ điều phối 3 nguyên tắc phân quyền (proactive_engine.py):
+1. Admission Control (NT3 — admission_control.py): Cắm cờ PRE-CONGESTION khi utilization dự báo > 85% (gỡ cờ khi < 70% theo Hysteresis), loại các tuyến có cờ khỏi danh sách ứng viên; dùng Least Bad Fallback (emergency=True) nếu mọi tuyến UP đều bị gắn cờ.
+2. Dampening Manager (NT2 — dampening_manager.py): Áp dụng Hold-down Timer (60s cho real_time, 30s cho elastic/unknown) ngay sau khi chuyển tuyến để chống ping-pong flapping; tự động hủy khóa (Emergency Override) nếu tuyến hiện tại DOWN hoặc loss_pct > 30.0%.
+3. Flow Classifier (NT1 — flow_classifier.py): Phân tách luồng real_time (VoIP, Video — ưu tiên MPLS:1.00, 5G:0.90, INET:0.70) và elastic (Backup, Sync — ưu tiên INET:1.00, 5G:0.80, MPLS:0.50) qua Final_Score = clip(LSTM_Safety_Score × path_weight, 0, 1).
+B. Nhánh Hậu phát — Reactive Engine (ai_engine/environment/ & ai_engine/ppo_agent/)
+Adapter dữ liệu (dataset_loader.py): Đọc file CSV 15 cột, chuẩn hóa 8 cột trạng thái về [0, 1] bằng MinMaxScaler, giữ scaler để inverse_transform() về giá trị thô phục vụ tính hàm thưởng.
+Hàm phần thưởng (reward_calculator.py): Thiết kế theo cơ chế Severity-Weighted bất đối xứng (β(φ_t) ≥ |ρ(φ_t)|) theo 3 nhánh: FAUCET_RELOAD (+20.0 cho a=2), NONE/TEMP_WARNING/SOFT_WARNING (ưu tiên a=0 +2.0/+1.5, phạt -2.5 nếu can thiệp thừa), và PORT_FAULT/LINK_FAULT/FLOW_ERROR (-2·p_down - f_err - |ρ| - δ_t + β).
+Môi trường & Tác tử (sdn_gym_env.py, train.py, inference.py): Môi trường chuẩn Gymnasium (Box(8,) → Discrete(4)) với Closed-Loop Transition Dynamics. Tác tử PPO (MlpPolicy [64, 64] với tanh, clip_range=0.35, lr=2.5e-4, ent_coef=0.04) xuất 1 trong 4 hành động: 0: NO_OP, 1: RESET_PORTS, 2: RESTART_SWITCH, 3: BESPOKE_SELF_HEAL.
+Lớp 4: Control & Execution Plane (Two-Tier Targeting & PBR Execution)
+Nhánh Hậu phát — Cơ chế định vị 2 tầng: Tầng Macro (PPO Agent) chọn loại hành động a_t ∈ {0,1,2,3}; Tầng Micro (ContextMetadataParser) trích xuất {target_dpid, target_port, error_cookie, disconnected_dpids}; ActionExecutor ghép a_t với metadata để gửi lệnh OpenFlow v1.3 qua Faucet (:6653 / REST API).
+Nhánh Tiền phát — Cơ chế thực thi PBR trên Gateway (SDWANController + TrafficSteerer): ProactiveEngine xuất SteeringDecision (STEER/HOLD/LOCKED/NO_ELIGIBLE), TrafficSteerer áp dụng iptables -t mangle (DSCP → fwmark) kết hợp ip rule và routing tables (101=MPLS, 102=FIVEG, 103=INET) trên các gateway BL, NT, HCM → DC.
+(Phục vụ huấn luyện & kiểm thử còn có Fault Injector tiêm 12 kịch bản lỗi F01–F12 vào Mininet và ghi fault_log làm ground-truth gán nhãn cho quá trình train).
+2.1 Sơ đồ Luồng Kiến Trúc Tổng Quan (Left-to-Right Data Flow)
+1. DATA PLANE                 2. TELEMETRY & PROBES            3. AI DECISION ENGINE┌──────────────────┐         ┌────────────────────────┐       ┌──────────────────────────────┐│ OpenFlow Switch  │──10s───▶│ Prometheus (:9091) /   │──────▶│ Collector & Context Parser   ││ (s1, s2, s3...)  │         │ Exporters (:9302/9303) │       └──────┬───────────────┬───────┘│ & SD-WAN GWs     │──3–5s──▶│ PathMonitor + Scraper  │───────┐      │               │└──────────────────┘         └────────────────────────┘       │      ▼               ▼         ▲                                                    │ [Tiền phát]     [Hậu phát]         │                                                    └─►LSTM-TL +      PPO (8D→64→64→4)         │ OpenFlow Cmd / Linux ip rule + iptables PBR           NT3→NT1→NT2    + Macro/Micro┌────────┴───────────────────────────────────────────────────────┴──────────────┴────────────┐│ 4. CONTROL & EXECUTION: SDWANController (:7070) + TrafficSteerer | Faucet + ActionExecutor │└────────────────────────────────────────────────────────────────────────────────────────────┘
+3. Cách hoạt động & Kịch bản Nghiệp vụ Chi tiết (BA & Coder)
+Hình 3. Nhánh tiền phát phòng ngừa nghẽn và nhánh hậu phát khôi phục sự cố.
+Toàn bộ hệ thống tự phục hồi vận hành như một vòng lặp khép kín liên tục. Hệ thống lặp đi lặp lại bốn giai đoạn: Quan sát trạng thái mạng, Phân tích nguy cơ hoặc lỗi, Ra quyết định điều chỉnh, và Thực thi xuống thiết bị, sau đó tiếp tục đo kiểm lại kết quả ở chu kỳ kế tiếp.
+3.1 Chu kỳ vận hành 4 bước (Mỗi 10 giây)
+Bước 1: Thu thập và làm sạch dữ liệu giám sát
+Ở nhánh Hậu phát, mỗi 10s Prometheus/Exporters quét CPU Faucet (:9302), RAM (:9302/:9100), và trạng thái OpenFlow/cổng (:9303). TelemetryCollector giữ nguyên chỉ số tức thời (Gauge: cres_mem, cvirt_mem, fconn, pdown), tính sai phân chu kỳ 10s cho bộ đếm cộng dồn (Delta: Δccpu, Δfsent, Δferr, Δfdisc; xử lý counter reset khi < prev), áp dụng Baseline NONE guard nếu RAM=0, và trích xuất ContextMetadata (target_dpid, target_port, error_cookie). Song song ở nhánh Tiền phát, SDWANController gọi PathMonitor (mỗi 3s) và PassiveMultiMetricScraper (mỗi control_interval = 5s) để nạp vector 4 đặc trưng [utilization, jitter_ms, loss_pct, delay_ms] (fallback sang bandwidth univariate nếu metric không hợp lệ) vào cửa sổ trượt của BandwidthPredictor.
+Bước 2: Phân nhánh xử lý — Chủ động phòng ngừa hay Khẩn cấp sửa lỗi
+Khi mạng chưa sập nhưng có dấu hiệu sắp nghẽn (Nhánh Tiền phát):
+ProactiveEngine chạy _lstm_loop() mỗi 10s (hoặc force_lstm_predict() trong _run_control_step()) để dự báo pred_util trên từng tuyến WAN (mpls, 5g, inet). Nếu pred_util > 85%, AdmissionControlManager cắm cờ PRE-CONGESTION (chỉ gỡ khi < 70%). Tiếp theo, ProactiveEngine.decide() thực thi tuần tự 3 nguyên tắc: lọc đường hợp lệ (NT3), phân loại luồng real_time/elastic (NT1), kiểm tra Hold-down Timer 60s/30s & Emergency Override (NT2), và chấm điểm LSTM_Safety_Score × path_weight để chọn tuyến tốt nhất.
+Hình 4. Minh họa nguyên tắc hai ngưỡng (Hysteresis): bật cảnh báo ở 85%, chỉ gỡ khi xuống dưới 70%.
+Khi sự cố thực sự đã xảy ra (Nhánh Hậu phát):
+Vector 8D được chuẩn hóa về [0, 1]^8 qua MinMaxScaler (kèm np.clip(0.0, 1.0) chống out-of-distribution) và đưa vào PPO.predict(s_norm, deterministic=True). Tác tử chọn trực tiếp 1 trong 4 hành động (0: NO_OP, 1: RESET_PORTS, 2: RESTART_SWITCH, 3: BESPOKE_SELF_HEAL). Nhờ hàm phần thưởng đánh phạt nặng hơn cho lỗi cổng/link vật lý (-2·p_down, ρ=7–10) so với lỗi flow (ρ=5), tác tử tự động ưu tiên khôi phục kết nối vật lý trước khi xử lý bảng luồng.
+Bước 3: Định vị / Ánh xạ và Thực thi xuống đúng thiết bị
+Ở nhánh Tiền phát, quyết định STEER được SDWANController truyền xuống TrafficSteerer trên các gateway (BL, NT, HCM) để cập nhật bảng định tuyến riêng (101/102/103) và luật iptables fwmark theo DSCP. Ở nhánh Hậu phát, ActionExecutor ghép hành động Macro a_t với ContextMetadata ({target_dpid, target_port, error_cookie, disconnected_dpids}) để gửi lệnh OpenFlow chính xác tới switch/cổng gặp sự cố.
+Bước 4: Đóng vòng lặp kiểm chứng
+Ở chu kỳ kế tiếp: tại nhánh Tiền phát, khi lưu lượng dự báo giảm xuống dưới 70%, cờ PRE-CONGESTION được gỡ bỏ và Hold-down Timer tự mở khóa khi hết hạn; tại nhánh Hậu phát, khi cổng đã UP (pdown=0) và ferr=0, fdisc=0, PPO tự động quay về a=0 (NO_OP), khép kín vòng điều khiển MAPE-K.
+3.2 Cơ chế Tiền phát Chi tiết: Pure-LSTM, 3 Nguyên tắc & Thực thi PBR (Proactive Use Cases)
+1) Cơ chế Ra quyết định của Proactive Engine (Sơ đồ suy luận từ Telemetry → SteeringDecision)
+Trong ai_engine/proactive/proactive_engine.py, bộ não Tiền phát kết hợp 4 thành phần (BandwidthPredictor, AdmissionControlManager, FlowClassifier, HoldDownTimer) và phối hợp với SDWANController (controller/sdwan/sdwan_controller.py) để xuất ra một trong các hành động STEER | HOLD | LOCKED | NO_ELIGIBLE (hoặc FAILOVER khẩn cấp nếu tuyến hiện tại DOWN):
+        Chuỗi Telemetry WAN (Window W=12×10s=120s, 4 features: [util, jitter, loss, delay])                                          │                                          ▼                   ┌─────────────────────────────────────────────┐                   │ BandwidthPredictor (BandwidthLSTM_Torch)    │                   │ 2×LSTM(64) → Dropout(0.2) → Dense(32) → (1) │                   └──────────────────────┬──────────────────────┘                                          │  pred_util ∈ [0, 1] (H=2 bước ≈ 20s)                                          ▼         ┌────────────────────────────────┴────────────────────────────────┐         │ NT3: AdmissionControlManager (Hysteresis 85% / 70%)             │         │ • pred_util > 0.85 → Cắm cờ PRE-CONGESTION (SafetyScore = 0.0)  │         │ • pred_util < 0.70 → Gỡ cờ  PRE-CONGESTION (Safety = 1-pred)  │         │ • Loại đường DOWN & đường mang cờ (trừ Last Resort Fallback)    │         └────────────────────────────────┬────────────────────────────────┘                                          │         ┌───────────────────┬────────────┴────────────┬───────────────────┐         ▼                   ▼                         ▼                   ▼   Không còn đường     Đường hiện tại UP,         Hết timer /         Đường hiện tại   UP nào khả dụng     Flow đang trong            Emergency           chuyển sang DOWN   (all DOWN)          Hold-down 30s/60s          (DOWN/loss>30%)     (PathMonitor 3s)         │                   │                         │                   │         ▼                   ▼                         ▼                   ▼  [NO_ELIGIBLE]         [LOCKED]             NT1: FlowClassifier    [FAILOVER] ngay  Giữ nguyên,         Chặn chuyển tuyến       Score = Safety×Weight  theo PolicyEngine  chờ phục hồi        chống ping-pong        ┌─────────┴─────────┐  SLA (không đợi                                             ▼                   ▼  control loop)                                    best == current     best != current                                        [HOLD]              [STEER]                                    Giữ tuyến cũ     Chuyển tuyến + Khóa 30/60s
+Chi tiết các tham số phân loại & trọng số trong mã nguồn (flow_classifier.py & dampening_manager.py):
+Loại luồng (flow_type)
+Tiêu chí nhận diện 5 tầng (FlowClassifier.classify)
+Hold-down (NT2)
+Trọng số tuyến (PATH_PREFERENCE_WEIGHTS)
+real_time(priority=1, preemptive=False)
+1. app_hint chứa voip/video/call/real/stream2. protocol ∈ {RTP, RTCP, SIP, H323, SRTP, RTSP}3. dst_port ∈ {5060, 5061, 1720, 5004, 5005, 3478, 3479, 5349, 8554, 1935}4. dscp ∈ {46 (EF), 34 (AF41), 36 (AF42)} hoặc UDP port=0
+60 giây(Override nếu DOWN hoặc loss > 30%)
+mpls: 1.005g: 0.90inet: 0.70
+elastic(priority=2, preemptive=True)
+1. app_hint chứa backup/sync/ftp/transfer/cloud/file2. dst_port ∈ {20, 21, 22, 139, 443, 445, 873, 2049, 8080, 8443, 9100}3. dscp ∈ {8 (CS1), 10 (AF11)}
+30 giây(Override nếu DOWN hoặc loss > 30%)
+inet: 1.005g: 0.80mpls: 0.50 (chủ động nhường MPLS)
+unknown(priority=3, preemptive=False)
+Các luồng không khớp điều kiện trên (fallback mặc định).
+30 giây
+mpls: 0.855g: 0.80inet: 0.75
+2) Cơ chế Định hướng & Thực thi hai tầng SD-WAN (SDWANController → TrafficSteerer)
+Tương tự Two-Tier Targeting ở nhánh Hậu phát, nhánh Tiền phát tách Tầng Quyết định AI (ProactiveEngine) khỏi Tầng Thực thi Định tuyến (TrafficSteerer) tại 3 gateway nguồn BL, NT, HCM hướng về DC (10.100.0.0/16):
+  PassiveMultiMetricScraper      ProactiveEngine          SDWANController          TrafficSteerer   (BL/NT/HCM Interfaces)      (LSTM + 3 Nguyên tắc)       (Control Loop)        (Linux GW iproute2)            │                            │                        │                        │            ├─(1) [util,jitter,loss,delay]───────────────────────►│                        │            │                            │◄─(2) push_telemetry────┤                        │            │                            │    + force_lstm_predict│                        │            │                            │                        │                        │            │                            ├─(3) SteeringDecision──►│                        │            │                            │ {flow_id, STEER,       │                        │            │                            │  old→new, score}       │                        │            │                            │                        ├─(4) steer_by_dscp()───►│            │                            │                        │  (mode='pbr')          ├─► iptables mangle            │                            │                        │                        │   DSCP→fwmark 10/20            │                            │                        │                        ├─► ip rule pref 100/120            │                            │                        │                        │   → table 101/102/103            │                            │                        │                        └─► ip route replace via            │                            │                        │                            172.16.{10,40,20}.4
+1. Tầng Quyết định AI (ProactiveEngine): Quản lý 2 luồng đại diện trong SDWANController.managed_flows: sdwan_voip_dc (real_time, DSCP 46, port 5060) và sdwan_backup_dc (elastic, DSCP 0, port 22). Xuất SteeringDecision kèm final_score và reason.
+2. Tầng Thực thi PBR theo DSCP (TrafficSteerer.steer_by_dscp()): Do ip rule tos của Linux chỉ nhận 4-bit TOS (<= 0x1e), hệ thống cài đặt iptables -t mangle (cả chuỗi PREROUTING và OUTPUT) để ánh xạ DSCP 6-bit sang fwmark: real_time (DSCP 46, 26, 18 → fwmark 10, ip rule pref 100), elastic (DSCP 10 → fwmark 20, ip rule pref 120, cộng thêm ip rule to 10.100.0.0/16 pref 200 và route main cho lưu lượng Best-Effort DSCP 0).
+3. Ánh xạ bảng định tuyến Linux riêng cho từng đường WAN: MPLS → table 101 (via 172.16.10.4), FIVEG → table 102 (via 172.16.40.4), INET → table 103 (via 172.16.20.4) được cài đặt qua mnexec hoặc gw.cmd().
+3) Bảng Tổng hợp Chi tiết Các Trường hợp Tiền phát
+Tên phương pháp / Tình huống
+Đầu vào & Lý do xảy ra (Trigger)
+Quyết định & Cơ chế Binding
+Cách xử lý & Luồng thực thi chi tiết
+1. Dự báo tiền nghẽn & Bẻ lái sớm luồng Elastic(STEER — Preemptive Offload)
+Vector 4D (utilization tăng dốc) → LSTM dự báo pred_util > 85% trên mpls (ví dụ lịch sao lưu đêm).
+PRE-CONGESTION = True (Safety=0.0) + FlowClassifier (elastic) + STEER (mpls → inet)
+Scraper → BandwidthPredictor → AdmissionCtrl loại mpls → FlowClassifier chấm inet (1.00 × safety) → TrafficSteerer gắn fwmark 20 & pref 200 sang table 103 (INET), khởi động Hold-down 30s.
+2. Suy giảm chất lượng liên kết & Bảo vệ VoIP(STEER / PolicyEngine SLA)
+Link MPLS chưa DOWN nhưng jitter_ms tăng (5 → 40ms), loss_pct 2%, QoE_VoIP tụt dưới SLA (3.5 / PolicyEngine: VoIP max_jitter=10ms, max_loss=1%).
+real_time (sdwan_voip_dc) chọn tuyến thay thế đạt SLA (5G / INET) + STEER
+Vector 4D multivariate phản ánh jitter/loss tăng + PathMonitor báo vi phạm SLA → ProactiveEngine/PolicyEngine chuyển real_time sang FIVEG (table 102, fwmark 10, pref 100) giữ cuộc gọi liên tục, khóa Hold-down 60s.
+3. Tuyến WAN mới / Ít mẫu (Cold-Start)(Transfer Learning LSTM)
+Tuyến mới/dự phòng (5G, LTE) có tập mẫu lịch sử nhỏ, dễ overfit nếu train từ đầu.
+BandwidthLSTM_Torch pre-train nguồn (MPLS/int.csv) + Layer Freezing
+Nạp trọng số pre-trained từ miền nguồn, đóng băng tầng LSTM 1 (requires_grad = False), fine-tune nhẹ tầng LSTM 2 + Dense (32 → 1), bảo toàn sai số thấp & độ trễ < 5ms.
+4. Khóa chống rung lắc tuyến(LOCKED — Hold-down Timer)
+Luồng vừa được chuyển tuyến thành công và còn nằm trong cửa sổ khóa (60s real-time / 30s elastic), đường hiện tại vẫn UP và loss ≤ 30%.
+HoldDownTimer.can_switch_path() trả (False, locked_Xs) → action = LOCKED
+Chặn mọi đề xuất chuyển tuyến tiếp theo từ LSTM trong thời gian khóa, giữ ổn định lưu lượng và triệt tiêu hiện tượng ping-pong flapping.
+5. Phá khóa khẩn cấp & Fallback toàn tuyến nghẽn(Emergency Override / FAILOVER / NO_ELIGIBLE)
+Tuyến đang dùng bất ngờ chuyển DOWN (PathMonitor 3s) hoặc loss_pct > 30%, HOẶC tất cả tuyến UP đều đang mang cờ PRE-CONGESTION.
+_check_emergency() mở khóa ngay; _immediate_failover() hoặc AdmissionCtrl(emergency=True)
+Nếu DOWN/loss > 30%: hủy FlowLock, chuyển ngay sang đường thay thế tốt nhất từ PolicyEngine (FAILOVER). Nếu mọi đường UP đều nghẽn: kích hoạt Last Resort Fallback chọn đường ít tệ nhất; nếu mọi đường đều DOWN: trả NO_ELIGIBLE.
+4) Các Trường hợp Thực tế Tiền phát & Luồng Xử lý Từng Bước (P1–P4)
+Trường hợp P1 — Bùng nổ lưu lượng do Lịch Sao lưu trên MPLS (Scheduled Data Backup):
+1. Thu thập: PassiveMultiMetricScraper trên BL_GW đo lưu lượng qua MPLS tăng từ 30% lên 80%, đẩy [util, jitter, loss, delay] vào cửa sổ trượt W=12 của BandwidthPredictor.2. Dự báo & Cắm cờ (NT3): BandwidthLSTM_Torch dự báo băng thông MPLS đạt 92% (> 85%) trong 20s tới (H=2). AdmissionControlManager cắm cờ PRE-CONGESTION = True (SafetyScore = 0.0) và loại MPLS khỏi ứng viên.3. Phân loại & Chấm điểm (NT1): FlowClassifier nhận diện sdwan_backup_dc (port 22, app_hint='backup') thuộc nhóm elastic. Điểm tuyến inet = Safety(inet) × 1.00 vượt trội so với mpls (0.0 × 0.50 = 0.0).4. Thực thi & Khóa (NT2): ProactiveEngine xuất action='STEER', gọi dampening.register_path_switch('sdwan_backup_dc', 'inet', 'elastic') khóa 30s. TrafficSteerer.steer_by_dscp('BL', 'DC', 'elastic', 'INET') đẩy luồng Backup sang table 103 (via 172.16.20.4), giữ MPLS thông thoáng cho luồng VoIP.
+Trường hợp P2 — Suy giảm chất lượng liên kết MPLS / Jitter Spike làm rớt QoE VoIP:
+1. Thu thập: MPLS chưa đứt (status = UP) nhưng Jitter tăng vọt từ 5ms lên 40ms, mất gói 2% (QoE_VoIP giảm từ 4.2 → 2.8 < 3.5, vượt ngưỡng SLA VoIP max_jitter=10ms, max_loss=1%).2. Đánh giá: Vector 4D multivariate phản ánh suy giảm chất lượng và PolicyEngine/ProactiveEngine xác định MPLS không còn tối ưu cho real_time (sdwan_voip_dc, DSCP 46, port 5060), trong khi FIVEG đang khỏe (delay 15ms, jitter 5ms, loss 0.3%).3. Thực thi giữa phiên (Mid-session PBR): TrafficSteerer cập nhật ip rule fwmark 10 pref 100 trỏ sang table 102 (FIVEG, via 172.16.40.4) trên các gateway.4. Kết quả & Chống flapping: Cuộc gọi VoIP chuyển mượt không rớt gói; HoldDownTimer khóa sdwan_voip_dc trong 60s để tránh nhảy ngược về MPLS khi Jitter dao động.
+Trường hợp P3 — Emergency Override & Immediate Failover khi đường đang khóa bị đứt (F04/F05/F07):
+1. Sự cố: Trong lúc sdwan_voip_dc đang bị khóa Hold-down 60s trên tuyến MPLS, một sự cố làm MPLS chuyển sang PathStatus.DOWN (hoặc mất gói > 30%).2. Phát hiện tức thì: PathMonitor (chu kỳ 3s) kích hoạt callback _on_path_state_change() → _immediate_failover('MPLS') mà không cần chờ control_interval.3. Phá khóa & Cứu hộ: HoldDownTimer._check_emergency() phát hiện status == 'down' (hoặc loss_pct > 30%), xóa FlowLock ngay với lý do emergency_path_down / emergency_high_loss, đồng thời PolicyEngine chọn ngay FIVEG để TrafficSteerer chuyển tuyến tức thì.
+Trường hợp P4 — Dự báo cho Tuyến WAN mới / Ít mẫu (5G, LTE) bằng Transfer Learning:
+1. Vấn đề Cold-Start: Tuyến 5G hoặc LTE thiếu dữ liệu lịch sử dài hạn, khiến mô hình train độc lập dễ overfitting hoặc sai số cao.2. Chuyển giao tri thức: Tải checkpoint đã pre-train trên miền nguồn (MPLS / int.csv), đóng băng tầng LSTM 1 để giữ bộ lọc đặc trưng thời gian tổng quát và fine-tune nhẹ tầng LSTM 2 + Dense trên tập mẫu nhỏ của miền đích (data/proactive/wan_5g.csv, isp.csv).3. Suy luận biên: Mô hình sau fine-tune giữ nguyên kích thước ~52,545 tham số (~200–250KB) và thời gian dự báo < 5ms trên CPU.
+3.3 Cơ chế Hậu phát Chi tiết: PPO Agent, Định vị 2 tầng & Kịch bản Khôi phục (Reactive Use Cases)
+1) Cây Quyết định PPO Agent (Sơ đồ suy luận từ Telemetry Collector → Action a_t)
+Trong ai_engine/telemetry/collector.py và ai_engine/ppo_agent/inference.py, mỗi 10 giây TelemetryCollector.query_direct_exporters() (hoặc PrometheusClient) thu thập 8 chỉ số thô, áp dụng Baseline NONE guard nếu RAM=0 (ccpu=8.23, cres_mem=66_040_995, cvirt_mem=79_052_804, fsent=1102.97, fconn=21), tính Delta cho 4 counter (ccpu, fsent, ferr, fdisc), chuẩn hóa qua MinMaxScaler + np.clip(0.0, 1.0) rồi đưa vào PPO.predict(s_norm, deterministic=True):
+                  Vector Trạng Thái s_t ∈ [0, 1]^8 (MinMaxScaler + Clip)     [Δc_cpu, c_res_mem, c_virt_mem, Δf_sent, Δf_err, f_conn, Δf_disc, p_down]                                          │                                          ▼                     PPO Policy Network (MLP 8 → 64(tanh) → 64(tanh) → 4)          ┌───────────────────────────────┼───────────────────────────────┬────────────────────┐          ▼                               ▼                               ▼                    ▼   NONE / TEMP_WARNING /          PORT_FAULT / LINK_FAULT        FAUCET_RELOAD /         FLOW_ERROR   SOFT_WARNING                   (p_down > 0, f_err thấp)       LINK_FAULT (f_disc>0   (f_err > 0,   (p_down=0, f_err≤2, f_disc=0)                                 hoặc f_conn→0, CPU↑)   p_down = 0)          │                               │                               │                    │          ▼                               ▼                               ▼                    ▼   a_t = 0 [NO_OP]               a_t = 1 [RESET_PORTS]           a_t = 2 [RESTART_SW]   a_t = 3 [BESPOKE_HEAL]   • Giữ nguyên hiện trạng       • Bật lại cổng bị DOWN          • Tái handshake DP     • Xóa flow rule lỗi   • Thưởng +2.0 (NONE)          • Thưởng β=+10 (PORT_FAULT)     • Thưởng β=+20         • Nạp lại rule sạch     / +1.5 (WARNING)              / +12 (LINK_FAULT)              (FAUCET_RELOAD)        (Thưởng β=+8)   • Phạt -2.5 nếu can thiệp     • EFFECTIVE={1} (Port)          • EFFECTIVE={2} (Reload)• EFFECTIVE={3}
+Chống can thiệp thừa (Unnecessary Action Guard): Trong reward_calculator.py, hằng số UNNECESSARY_ACTION_PENALTY = -2.5 (nâng từ -1.0) phạt trực tiếp mọi hành động can thiệp (a=1,2,3 ở NONE; a=1,2 ở WARNING) khi mạng không có lỗi hạ tầng nghiêm trọng, giúp loại bỏ hiện tượng Agent lạm dụng Reset Ports (100% PASS ở trạng thái NONE/SOFT_WARNING/TEMP_WARNING).
+2) Kiến trúc Định vị 2 Tầng chi tiết (Two-Tier Localization: Macro PPO + Micro ContextMetadataParser)
+Mạng nơ-ron PPO chỉ cần đầu vào cố định 8 chiều để ra quyết định cấp Macro (a_t ∈ {0,1,2,3}), giúp mô hình tổng quát hóa được khi đổi quy mô topology. Việc xác định đúng switch/cổng/luồng hư hỏng ở cấp Micro do ContextMetadataParser (ai_engine/telemetry/context_metadata_parser.py) và ActionExecutor đảm nhiệm:
+  Data Plane & Gauge (:9303)      ContextMetadataParser         PPO Agent (Macro)        ActionExecutor / Faucet             │                              │                           │                          │             ├─(1) of_port_status{dp='s1',  │                           │                          │             │     port='eth2'}=0 ─────────►│                           │                          │             │     of_errors_total > 0      ├─(2a) Vector s_t (8D) ────►│                          │             │     faucet_dp_status=0       │                           │                          │             │                              ├─(2b) ContextMetadata ───────────────────────────────►│             │                              │  {target_dpid: 's1',      │                          │             │                              │   target_port: 2,         ├─(3) Action a_t ∈ {0..3}─►│             │                              │   error_cookie: '0x10a',  │                          │             │                              │   disconnected_dpids:[]}  │  [Binding a_t + Micro]   │             │                              │                           │                          ├─(4) OpenFlow Cmd             │◄─────────────────────────────┴───────────────────────────┴──────────────────────────┤ (PORT_MOD/FLOW_MOD)
+1. Tầng Macro (PPO Agent): Đọc vector s_t tổng hợp toàn mạng để quyết định loại hành động a_t ∈ {0: NO_OP, 1: RESET_PORTS, 2: RESTART_SWITCH, 3: BESPOKE_SELF_HEAL}.
+2. Tầng Micro (ContextMetadataParser): Hỗ trợ cả 2 chế độ trích xuất — PromQL qua PrometheusClient (parse()) và phân tích văn bản trực tiếp từ Gauge Exporter :9303 (parse_from_text()): (a) bắt of_port_status == 0 để lấy target_dpid và trích số cổng từ tên interface (vd eth2 → 2); (b) bắt of_errors_total > 0 để lấy error_cookie (fallback ERR_COUNT_<val>); (c) bắt faucet_dp_status == 0 để gom danh sách disconnected_dpids.
+3. Cơ chế Ghép nối (Execution Binding): SDNInference.run_loop() gọi self._executor.execute(action=a_t, phi_t=fault_label, context=context) mỗi 10s (hỗ trợ --dry-run an toàn và --no-dry-run gọi Faucet API; lưu ý ActionExecutor tại ai_engine/online/action_executor.py hiện là hạng mục cần hoàn thiện để nối live với Faucet thật).
+3) Bảng Tổng hợp Chi tiết Các Trường hợp Hậu phát
+Loại sự cố / Trường hợp
+Đầu vào s_t & Metadata Trigger
+Action tối ưu (EFFECTIVE_ACTIONS) & Reward
+Cách xử lý & Luồng thực thi chi tiết
+1. Sập Cổng Truy cập (PORT_FAULT)
+p_down ≈ 2 (of_port_status{dp='s1', port='2'} = 0) + {target_dpid: 's1', target_port: 2}
+a_t = 1 (RESET_PORTS)ρ = 7.0, β = +10.0
+Gauge :9303 → VectorAssembler (p_down>0) & ContextParser (s1:2) → PPO (a=1) → Faucet gửi OpenFlow OFPPC_PORT_DOWN → OFPPC_PORT_UP đúng cổng 2 switch s1.
+2. Đứt Liên kết Trunk (LINK_FAULT)
+p_down ≥ 4, f_disc ↑, f_sent ↑ + {target_dpid, target_port} / disconnected_dpids
+a_t ∈ {1, 2} (RESET_PORTS hoặc RESTART_SWITCH)ρ = 10.0, β = +12.0
+Phạt hạ tầng nặng nhất (-2·p_down - 10 - δ_t); PPO chọn a=1 (khôi phục cặp cổng trunk) hoặc a=2 (khởi động lại switch liên kết) để tái lập đường trục inter-switch.
+3. Lỗi Bảng Luồng OpenFlow (FLOW_ERROR)
+f_err ≫ 0, p_down = 0, CPU ↑ + of_errors_total{dp='s2', cookie='0x10a'} > 0
+a_t = 3 (BESPOKE_SELF_HEAL)ρ = 5.0, β = +8.0
+PPO chọn a=3; Execution Engine ghép {target_dpid: 's2', error_cookie: '0x10a'} → Faucet gửi OFPFC_DELETE xóa rule lỗi và nạp lại Fresh Flow Rules sạch xuống s2.
+4. Mất kết nối Switch / Reload Controller (FAUCET_RELOAD)
+f_disc > 0 (f_conn → 0) + faucet_dp_status{dp='s3'} = 0 → disconnected_dpids=['s3']
+a_t = 2 (RESTART_SWITCH)Thưởng cố định +20.0 (-1-δ nếu a∈{1,3}, -2-δ nếu a=0)
+PPO nhận diện f_disc tăng và f_conn sụt → chọn a=2 → Execution Engine thực thi tái khởi động switch / tái handshake OpenFlow Datapath cho s3.
+5. Mạng Khỏe & Cảnh báo Nhẹ (NONE, TEMP_WARNING, SOFT_WARNING)
+p_down = 0, f_disc = 0, f_err ∈ [0, 2] (biến động CPU/RAM nhỏ)
+a_t = 0 (NO_OP)Thưởng +2.0 (NONE) / +1.5 (WARNING), phạt -2.5 nếu can thiệp thừa
+Giữ nguyên cấu hình hiện tại (riêng SOFT_WARNING cho phép a=3 tinh chỉnh flow nhẹ +1.0, tuyệt đối tránh a=1 hoặc a=2).
+4) Các Trường hợp Thực tế Hậu phát & Luồng Xử lý Từng Bước (R1–R5)
+R1 — Đứt cổng kết nối trên Switch s1 (PORT_FAULT — Port 2 Down):
+1. Telemetry: Gauge Exporter :9303 xuất of_port_status{dp_name="s1", port="2"} = 0 và port_status_down_total = 1.2. Vector & Metadata: VectorAssembler đóng gói s_t (pdown = 1.0); ContextMetadataParser trích {target_dpid: "s1", target_port: 2}.3. Quyết định Macro: PPO Agent (ppo_sdn_base_model.zip) chuẩn hóa s_t và xuất a_t = 1 (RESET_PORTS).4. Thực thi Micro & Kết quả: Ghép a_t=1 + s1:port2 → Faucet gửi OFPPC_PORT_DOWN rồi OFPPC_PORT_UP xuống Port 2 của s1. Chu kỳ sau pdown về 0, hàm thưởng ghi nhận +10.0 (β = 10.0).
+R2 — Lỗi quy tắc luồng OpenFlow trên Switch s2 (FLOW_ERROR — Cookie 0x10a):
+1. Telemetry: of_errors_total{dp_name="s2", error_type="OFPBAC_BAD_OUT_PORT", cookie="0x10a"} tăng đột biến (Δf_err = 15.0, p_down = 0.0, CPU tăng).2. Vector & Metadata: s_t ghi nhận ferr > 0, pdown = 0; ContextMetadataParser lưu {target_dpid: "s2", error_cookie: "0x10a"}.3. Quyết định Macro: PPO Agent xuất a_t = 3 (BESPOKE_SELF_HEAL).4. Thực thi Micro & Kết quả: Faucet gửi OpenFlow OFPFC_DELETE xóa quy tắc mang cookie 0x10a trên s2 và đẩy lại luật chuyển tiếp sạch. Δf_err trở về 0 (β = +8.0).
+R3 — Switch s3 mất kết nối Datapath với Controller (FAUCET_RELOAD):
+1. Telemetry: faucet_dp_status{dp_name="s3"} = 0, of_datapath_connected (fconn) sụt giảm, of_datapath_disconnections_total (Δf_disc) tăng.2. Vector & Metadata: s_t ghi nhận fdisc > 0; ContextMetadataParser ghi disconnected_dpids = ["s3"], target_dpid = "s3".3. Quyết định Macro: PPO Agent xuất a_t = 2 (RESTART_SWITCH).4. Thực thi Micro & Kết quả: Execution Engine thực thi tái khởi động kết nối switch s3 (systemctl restart mininet-switch@s3 hoặc reload DP config), s3 thực hiện lại OpenFlow Handshake thành công → fdisc về 0, nhận thưởng cố định +20.0.
+R4 — Đứt liên kết inter-switch trunk (LINK_FAULT):
+1. Telemetry: Liên kết trunk giữa 2 switch bị đứt làm đồng thời nhiều cổng down (p_down ≥ 4), f_disc và f_sent tăng mạnh.2. Quyết định & Thực thi: PPO Agent chọn a_t ∈ {1, 2} (thực nghiệm đạt 100% a=1 trên Base Topology, nằm trong EFFECTIVE_ACTIONS = {1, 2} với ρ=10.0, β=+12.0) để khôi phục đồng loạt các cổng đầu cuối của đường trunk.3. Ưu tiên đa lỗi: Khi xảy ra đồng thời lỗi vật lý (p_down > 0) và lỗi flow (f_err > 0), hệ số -2.0 * p_down và ρ=7–10 buộc Agent khôi phục liên kết vật lý trước, sau đó chu kỳ kế tiếp mới xử lý f_err.
+R5 — Trạng thái Bình thường & Cảnh báo nhẹ (NONE, TEMP_WARNING, SOFT_WARNING):
+1. Telemetry: Mạng khỏe (pdown=0, fdisc=0, ferr=0) hoặc chỉ dao động nhỏ ở CPU/RAM/1–2 gói cảnh báo (SOFT_WARNING ferr ≈ 1.3).2. Quyết định & Kết quả: PPO giữ a_t = 0 (NO_OP), nhận thưởng +2.0 (NONE) hoặc +1.5 (WARNING), tuyệt đối không reset port gây gián đoạn lưu lượng đang chạy ổn định.
+3.4 Vòng lặp tương tác toàn diện End-to-End (Closed-Loop MAPE-K)
+Data Plane (s1..s3 / GWs)   Telemetry & Probes        AI / Decision Brain        SDN / SD-WAN Ctrl          │                         │                          │                         │          ├──(1) Raw metrics/probes►│                          │                         │          │                         ├──(2) s_t + Metadata /   ►│                         │          │                         │      WAN 4D Window       ├─[Alt 1: Tiền phát]      │          │                         │                          │ Pure-LSTM + NT3→NT1→NT2►│ PBR (fwmark/ip rule)          │                         │                          ├─[Alt 2: Hậu phát]       │          │                         │                          │ PPO a_t + ContextMeta  ►│ OpenFlow Mod/Reload          │◄────────────────────────┴──────────────────────────┴──(3) Execute on Target ─┤          ├──(4) Next cycle state s_(t+1), Reward r_t / Safety Check ────────────────────►│
+4. Dữ liệu vào và ra
+4.1 Dữ liệu đầu vào (Inputs)
+Nguồn dữ liệu
+Thành phần nhận
+Chi tiết
+8 chỉ số Telemetry
+VectorAssembler → PPO Agent
+Δc_cpu (Delta), c_res_mem (Gauge), c_virt_mem (Gauge), Δf_sent (Delta), Δf_err (Delta), f_conn (Gauge), Δf_disc (Delta), p_down (Gauge).
+Context Metadata
+ContextMetadataParser → ActionExecutor
+target_dpid (ID switch lỗi), target_port (cổng lỗi), error_cookie (mã flow rule lỗi), disconnected_dpids.
+Ground-truth Log
+FaultLogReader → RewardCalculator
+fault_label (φ_t ∈ 7 lớp lỗi) và duration (δ_t tính bằng giây) — dùng khi gán nhãn dataset / train / evaluate.
+Chuỗi lưu lượng WAN
+BandwidthPredictor (LSTM-TL)
+Chuỗi 4 đặc trưng [utilization, jitter_ms, loss_pct, delay_ms] (chuẩn hóa 100ms / 10% / 200ms) với cửa sổ W=12, H=2 (sdwan multivariate; hoặc W=6, H=2 univariate, W=10, H=1 paper).
+4.2 Dữ liệu đầu ra (Outputs)
+Dataset trung gian: File sdn_telemetry_dataset.csv gồm 15 cột (timestamp, 8 cột state, fault_label, duration_seconds, target_dpid, target_port, error_cookie, data_quality; cấu hình cơ bản gồm 11 cột).
+Từ Nhánh Tiền phát: Giá trị utilization dự báo cho ~20s tới (H=2), cờ trạng thái PRE-CONGESTION, và SteeringDecision (STEER/HOLD/LOCKED/NO_ELIGIBLE) chuyển thành luật Linux fwmark/ip rule trên gateway.
+Từ Nhánh Hậu phát: Chỉ số hành động a_t ∈ {0, 1, 2, 3} kết hợp ContextMetadata thành lệnh OpenFlow/hệ thống gửi qua Faucet Controller xuống thiết bị đích.
+Chỉ số đánh giá (KPIs): Thời gian phục hồi T_recovery, tỷ lệ mất gói proxy PL_proxy, tỷ lệ lỗi OpenFlow OF_error_rate, tỷ lệ phục hồi thành công SRR (Hậu phát); và MAPE, RMSE, R² (Tiền phát).
+5. Thiết kế Kỹ thuật Chuyên sâu cho Coder (AI Models, Reward & Transfer Learning)
+5.1 Mô hình PPO Agent (Nhánh Hậu phát)
+Kiến trúc mạng Policy (train.py): s_t ∈ ℝ^8 → Dense(64, tanh) → Dense(64, tanh) → Discrete(4) → Softmax → a_t
+Hàm mục tiêu tối ưu: L(θ) = L^CLIP(θ) − c₁·L^VF(θ) + c₂·L^ENT(θ) (c₁ = 0.5, c₂ = 0.04)
+Hyperparameters chuẩn của PPO (DEFAULT_HYPERPARAMS trong ai_engine/ppo_agent/train.py):
+Tham số
+Giá trị
+Lý do thiết kế
+learning_rate
+2.5e-4
+Adam optimizer chuẩn giúp hội tụ ổn định.
+clip_range (ε)
+0.35
+Giới hạn tỷ lệ policy clip(r_t, 0.65, 1.35) tránh cập nhật quá lớn.
+ent_coef (c₂)
+0.04
+Tăng từ 0.01 để khuyến khích khám phá, chống premature mode collapse.
+n_steps / batch_size
+2048 / 64
+Rollout buffer & kích thước mini-batch cho n_epochs = 10.
+gamma / gae_lambda
+0.99 / 0.95
+Discount factor & hệ số ước lượng advantage GAE.
+vf_coef / max_grad_norm
+0.5 / 0.5
+Trọng số Value Function loss và giới hạn gradient norm.
+normalize_advantage
+True
+Cân bằng gradient giữa bước NONE và bước có sự cố.
+total_timesteps
+100,000
+Tương đương 48+ policy updates (episode length 2,200) → hội tụ đủ 7 trạng thái.
+Hàm phần thưởng Severity-Weighted (ai_engine/environment/reward_calculator.py):
+1. FAUCET_RELOAD : r_t = +20.0 (a=2) | -1.0 - δ_t (a∈{1,3}) | -2.0 - δ_t (a=0)2. NONE / WARNING: r_t = +2.0 (NONE, a=0) | +1.5 (TEMP/SOFT, a=0) | +1.0 (SOFT, a=3) | -2.5 (can thiệp thừa)3. SỰ CỐ HẠ TẦNG : r_t = -2·p_down - f_err - |ρ(φ_t)| - δ_t + β(φ_t)·I[a ∈ EFFECTIVE] - 1.0·I[a sai loại]
+Nhãn lỗi (φ_t)
+Phạt ρ
+Thưởng β
+Tập hành động hiệu quả (EFFECTIVE_ACTIONS)
+FAUCET_RELOAD (6)
+0.0
++20.0
+{2} (RESTART_SWITCH)
+LINK_FAULT (5)
+10.0
++12.0
+{1, 2} (RESET_PORTS hoặc RESTART_SWITCH)
+PORT_FAULT (4)
+7.0
++10.0
+{1} (RESET_PORTS)
+FLOW_ERROR (3)
+5.0
++8.0
+{3} (BESPOKE_SELF_HEAL)
+SOFT_WARNING (1)
+2.0
++2.0 (+1.5/+1.0)
+{0, 3} (ưu tiên NO_OP, cho phép BESPOKE nhẹ)
+TEMP_WARNING (2)
+1.0
++1.0 (+1.5)
+{0, 3} (ưu tiên NO_OP)
+NONE (0)
+0.0
++2.0 (a=0)
+{0} (NO_OP — phạt -2.5 nếu can thiệp)
+Closed-Loop Transition Dynamics (Offline Gym Replay — sdn_gym_env.py)
+Môi trường SDNGymEnv tự mô phỏng kết quả hành động trong quá trình train/eval offline mà không cần Mininet live:
+Khi Agent chọn...
+Chuyển đổi trạng thái trong SDNGymEnv.step()
+Đúng action (action ∈ EFFECTIVE_ACTIONS[φ_t])
+_is_healed = True, recovery_occurred = True; các bước sau trong cùng kịch bản lỗi có p_down → 0, f_err → 0, f_disc → 0, φ → NONE, δ → 0 (reset khi sang ranh giới kịch bản CSV mới).
+Sai action hoặc NO_OP khi có lỗi
+Lỗi tiếp tục duy trì, _current_duration += 10.0 (δ_{t+1} = δ_t + 10s), giữ p_down nếu mẫu kế bị 0, phạt tích lũy theo thời gian.
+Can thiệp thừa khi mạng bình thường / cảnh báo
+Trả ngay UNNECESSARY_ACTION_PENALTY = -2.5 (giúp policy giữ a=0 ổn định ở trạng thái NONE).
+5.2 Mô hình Pure-LSTM + Transfer Learning & Điều phối 3 Nguyên tắc (Nhánh Tiền phát)
+Chuẩn tham chiếu học thuật: 100% Pure-LSTM kết hợp Transfer Learning (IEEE Access 2022, DOI: 10.1109/ACCESS.2022.3199372 & arXiv:2112.02417).
+Kiến trúc mạng (BandwidthLSTM_Torch / EdgeLSTMModel trong lstm_model.py): 2 tầng nn.LSTM (hidden_units=64, dropout=0.2) → Dropout(0.2) → Linear(64, 32) + ReLU → Linear(32, 1), khoảng 52,545 tham số (~200–250KB), độ trễ suy luận < 5ms trên CPU biên.
+2 Preset cấu hình (PRESET_CONFIGS):
+• preset="sdwan": window_size=12 (120s lịch sử, nâng cấp từ W=6), horizon=2 (20s tới), n_features=4 ([utilization, jitter_ms, loss_pct, delay_ms]), target_feature_idx=0, batch_size=64, lr=0.001, max_epochs=50, early_stop_patience=5.
+• preset="paper": window_size=10, horizon=1, n_features=1 (univariate), batch_size=10, lr=0.02, max_epochs=50 (dành cho benchmark int ↔ isp).
+Pipeline tiền xử lý chuỗi thời gian (preprocessing.py): MADOutlierFilter (n_sigma=3.0) → KNNTimeSeriesImputer (K=5, nan-Euclidean trên ma trận ngữ cảnh radius=3) → MinMaxScaler (fit riêng trên tập Train, bật clip_bounds=True [0, 1] khi suy luận) → Sliding Window (70/15/15 split).
+Transfer Learning & Layer Freezing: Pre-train trên miền nguồn (MPLS / int.csv), nạp state dict sang miền đích ít mẫu (5G, LTE / isp.csv), hỗ trợ đóng băng tầng LSTM 1 (requires_grad = False) để tránh catastrophic forgetting.
+5.3 Transfer Learning Mở rộng Quy mô Topology (Scalability — PPO)
+Thay vì train lại từ đầu khi mở rộng quy mô mạng, mô hình PPO đã huấn luyện trên Base Topology (3 switch / 4 host, 100k steps → ppo_sdn_base_model.zip) được load lại và fine-tune nhẹ 5,000 timesteps trên topology lớn hơn (transfer_learning.py):
+Topology
+Quy mô
+KPI Reward mục tiêu
+Thời gian phục hồi mục tiêu
+Base Tree
+3 switch / 4 host
+1,550 (baseline)
+2.6 ± 1.1 bước (26s)
+Linear (target)
+8 switch / 16 host
+≥ 1,442 (không giảm > 12%)
+≤ 34s
+Fat-tree k=4 (target)
+16 switch / 64 host
+≥ 1,386 (không giảm > 12%)
+≤ 42s
+6. Tiến độ Thực hiện & Kết quả Thực nghiệm (Góc nhìn Project Manager)
+6.1 Tổng quan Tiến độ Theo Phân hệ & Module
+Tiến độ tổng thể toàn hệ thống: ≈ 78%: Phân hệ Hậu phát (Reactive PPO) đạt ≈ 73% • Phân hệ Tiền phát (Proactive Pure-LSTM + Transfer Learning) đạt ≈ 83% (theo mốc cập nhật Roadmap 03/12).
+Phân hệ
+Module
+Tiến độ
+Ghi chú trạng thái
+Reactive (PPO)
+Module 1 — Fault Injection Framework (12 kịch bản F01–F12)
+100%
+Dry-run 100%, 26 sự kiện log ISO-8601.
+Reactive (PPO)
+Module 2 — Telemetry Collector & State Assembler (8D)
+100%
+Direct Exporter Scraping (9302/9303) chống Prometheus offline.
+Reactive (PPO)
+Module 3 — Custom SDN Gym Env & Closed-Loop Dynamics
+100%
+Đã khắc phục Mode Collapse, kiểm chứng 60/60 unit tests.
+Reactive (PPO)
+Module 4 — PPO Train CSV (100k) & Eval Offline
+90%
+ppo_sdn_base_model.zip đạt Bảng 8: 7/7 PASS; evaluate.py đo CSV offline.
+Reactive (PPO)
+Module 5 — Transfer Learning (Linear & Fat-Tree)
+20%
+Đã viết transfer_learning.py, chưa có CSV & chưa chạy.
+Reactive (PPO)
+Module 6 — Live Inference & Faucet REST API
+25%
+Đã viết inference.py, thiếu ActionExecutor & chưa chạy live Mininet.
+Proactive (LSTM)
+Module P1 — Kiến trúc Pure-LSTM + TL & Kịch bản (F07, F09, F10)
+100%
+Hoàn chỉnh v6.0; phần UDP flood ở F09 tạm comment out khi đo.
+Proactive (LSTM)
+Module P2 — SD-WAN Controller & Traffic Steerer (:7070)
+100%
+REST API /api/status, /api/decisions, /api/steer, /api/steer_all & PBR DSCP sẵn sàng.
+Proactive (LSTM)
+Module P3 — Tiền xử lý MAD+KNN & Dataset (int/isp, wan_*)
+100%
+Hoàn thành bộ dữ liệu bài báo & 5 tuyến SD-WAN (60,480 mẫu/tuyến).
+Proactive (LSTM)
+Module P4 — LSTM + Transfer Learning & Predictor (< 5ms)
+100%
+Hoàn tất 15 thực nghiệm nguồn/transfer (data/proactive/models/).
+Proactive (LSTM)
+Module P5 — 3 Nguyên tắc Điều phối & ProactiveEngine
+100%
+Sửa xong 2 lỗi P0 (window_size mismatch & exports), 45/45 unit tests PASS.
+Proactive (LSTM)
+Module P6 — Telemetry Bandwidth Live & Closed-Loop SD-WAN
+0% (Roadmap 03/12)
+Đã tích hợp cấu trúc _run_control_step() vào sdwan_controller.py, tiếp tục kiểm thử live E2E.
+6.2 Kết quả Thực nghiệm Đã Đạt Được
+1) Bảng 8 — State-Conditional Policy Matrix (PPO 100,000 timesteps)
+Agent học chính xác 7/7 loại sự cố PASS (100% ở hành động mục tiêu), vượt các ngưỡng benchmark bài báo Makiyah et al.:
+Trạng thái (φ_t)
+a=0 (No-op)
+a=1 (Reset ports)
+a=2 (Restart)
+a=3 (Self-heal)
+KPI đối chiếu bài báo
+NONE
+100%
+0%
+0%
+0%
+PASS (target > 85%, bài báo: 91.2%)
+PORT_FAULT
+0%
+100%
+0%
+0%
+PASS (target > 62%, bài báo: 62.5%)
+FLOW_ERROR
+0%
+0%
+0%
+100%
+PASS (target > 47%, bài báo: 47.1%)
+LINK_FAULT
+0%
+100%
+0%
+0%
+PASS (a1+a2 > 75%: 100%, bài báo: 78.9%)
+FAUCET_RELOAD
+0%
+0%
+100%
+0%
+PASS (target > 61%, bài báo: 61.3%)
+SOFT_WARNING
+100%
+0%
+0%
+0%
+PASS (target > 70%, bài báo: 73.5%)
+TEMP_WARNING
+100%
+0%
+0%
+0%
+PASS (target > 80%, bài báo: 84.1%)
+2) Training Diagnostics PPO (100,000 timesteps — ~159 giây)
+Metric
+Iter 2 (đầu)
+Iter 49 (cuối)
+Đánh giá
+ep_rew_mean
+−17,900
+−3,250
+Cải thiện 5.5× (Đạt)
+ep_len_mean
+2,200
+2,200
+Đạt mục tiêu độ dài episode
+entropy_loss
+−1.38
+−0.191
+Hội tụ ổn định, không collapse
+explained_variance
+−0.001
+0.109
+Value network học được quy luật
+value_loss
+19,100
+502
+Giảm 38×
+approx_kl
+0.0039
+0.0017
+Ổn định (< 0.02)
+3) Bảng 6 — So sánh Baseline (Trạng thái Offline CSV Replay)
+Phương pháp
+T_recovery
+PL_proxy
+OF_error
+SRR
+No-Healing
+Không phục hồi
+61.00%
+1.2750
+100%*
+Rule-Based
+10.0s
+28.50%
+0.6600
+100%
+PPO_FH2
+10.0s
+28.50%
+0.6600
+100%
+Giải thích KPI Baseline: T_rec (10.0s ≤ 26s) và SRR (100% ≥ 85%) đã đạt mục tiêu. PL_proxy (28.50% vs ≤ 3.2%) và OF_error (0.66 vs ≤ 0.38) chưa đạt do evaluate.py hiện tính trên CSV offline replay (không phản ánh hành vi mạng live như Makiyah et al. 2026); cần chạy live integration với Faucet thực để đo chính xác.
+4) Thống kê Bộ Dataset & Telemetry Reactive (4,031 mẫu — đủ 7/7 nhãn)
+Nhãn sự cố
+Số mẫu
+p_down avg
+f_err avg
+f_conn avg
+Trạng thái
+NONE
+1,554
+0.00
+0.0
+21.0
+Chuẩn
+PORT_FAULT
+612
+1.77
+0.0
+21.0
+p_down ≈ 2
+LINK_FAULT
+542
+3.63
+0.7
+18.7
+f_conn ↓, f_disc ↑
+FLOW_ERROR
+619
+0.00
+15.0
+21.0
+f_err ≫ 0, CPU ↑
+FAUCET_RELOAD
+584
+0.00
+0.0
+1.2
+f_conn → 0
+SOFT_WARNING
+64
+0.00
+1.3
+21.0
+f_err ∈ [1, 2]
+TEMP_WARNING
+56
+0.00
+0.0
+21.0
+Biến động nhỏ
+Tổng
+4,031
+—
+—
+—
+Đủ 7/7 nhãn
+5) Kết quả Đạt được của Nhánh Tiền phát (Proactive Pure-LSTM + TL)
+Benchmark bài báo int ↔ isp (preset=paper): lstm_int_source.pt (bản lưu trên đĩa) đạt MAPE = 3.08%, RMSE = 0.0387, R² = 0.9780 (lượt chạy trước ở log2.md ghi nhận 1.48%, 0.0131, 0.9975). Forward TL int → isp vượt trội Direct ở mốc 10 cửa sổ (MAPE 22.85% vs 82.27%) và 100 cửa sổ (MAPE 1.07%, RMSE 0.0596, R² = 0.9502 vs 11.47%, 0.4365).
+Dữ liệu mô phỏng SD-WAN 5 tuyến (60,480 mẫu/tuyến): mpls_v2 (MAPE 6.37%, R² = 0.8557), inet (7.57%), vpn (8.80%); TL mpls_v2 → 5g (19.28% vs Direct 19.48%) và mpls_v2 → lte (43.72% vs Direct 45.44%).
+Kiểm thử đơn vị & Hạ tầng: Đạt 45/45 unit tests PASSED cho ai_engine/proactive/tests/ và 60/60 unit tests PASSED cho test_gym_env + test_reward + test_telemetry. SDWANController sẵn sàng REST API trên cổng :7070 cùng 3 kịch bản F07, F09, F10.
+7. Lộ trình Triển khai & Quản trị Rủi ro Dự án (Góc nhìn Project Manager)
+7.1 Lộ trình tổng thể (Tháng 11 – Tháng 12)
+Tháng 11 (Đã hoàn tất: 28/11)            Tháng 12 (Hiện tại: 03/12 → Deadline: 31/12)──────────────────────────────────────┬───────────────────────────────────────────────• PPO Train CSV 100k (Bảng 8: 7/7)    │ • Nối telemetry live & kiểm thử closed-loop• Xây dựng Proactive Pure-LSTM + TL   │   ProactiveEngine ↔ SDWANController (:7070)  (15 thực nghiệm, 45/45 unit tests)  │ • Live Inference PPO (ActionExecutor) & TL                                      │ • Benchmark 50 kịch bản live (Bảng 6 & Bảng 8)                                      │ • Kiểm thử E2E (F07, F09, F10), Báo cáo & Bảo vệ
+7.2 Bảng phân rã công việc còn lại (Work Breakdown Structure)
+Mã
+Hạng mục công việc
+Ước tính
+Ghi chú kỹ thuật & KPI
+A1
+Live Inference & Thực thi với Faucet thực
+2–3 ngày
+Hoàn thiện ActionExecutor cho inference.py (gọi Faucet REST API), dùng model CSV, không train online.
+A2
+Cải thiện PL_proxy & OF_error
+2–3 ngày
+Đo trên Mininet live thay CSV offline; mục tiêu PL_proxy ≤ 3.2%, OF_error ≤ 0.38.
+A3
+Transfer Learning (Reactive) — Linear 8-switch
+1–2 ngày
+Fine-tune 5,000 steps; KPI reward ≥ 1,442 (không giảm > 12%).
+A4
+Transfer Learning (Reactive) — Fat-tree k=4
+1–2 ngày
+Fine-tune 5,000 steps; KPI reward ≥ 1,386.
+A5
+Benchmark 50 kịch bản live
+2–3 ngày
+So sánh No-Healing vs Rule-Based vs PPO trên live; xuất Bảng 6 & Bảng 8 chuẩn.
+A6
+Xây dựng Proactive Engine (Pure-LSTM + TL)
+Đã xong
+Hoàn thiện ai_engine/proactive/, 15 thực nghiệm & 45/45 unit tests PASS (28/11).
+B1
+Viết phần Tổng quan doanh nghiệp tự phục hồi
+3–5 ngày
+Intent-Based Networking, Autonomous Networks, MAPE-K cho báo cáo.
+B2
+Tích hợp Two-Tier Targeting vào Execution Engine
+2–3 ngày
+Ghép nối tự động quyết định Macro (a_t) sang lệnh Micro (target_dpid/port).
+B3
+Tích hợp & Kiểm thử ProactiveEngine ↔ SDWANController
+2–3 ngày
+Nối push_telemetry() vào _control_loop() / /api/steer; bổ sung test_transfer_learning.py ablation.
+B4
+Hoàn thiện báo cáo luận văn (Chương 3, 4, 5)
+1–2 tuần
+Thiết kế hệ thống, Thực nghiệm & Kết luận.
+B5
+Demo & Kiểm thử End-to-End
+3–5 ngày
+Chạy toàn bộ pipeline: Mininet startup → Proactive (F07/F09/F10) / Reactive heal → Report.
+B6
+Review & Chỉnh sửa hồ sơ bảo vệ
+3–5 ngày
+Quỹ dự phòng và hoàn thiện tài liệu bảo vệ.
+7.3 Ma trận Rủi ro Dự án & Giải pháp Dự phòng
+Rủi ro dự án
+Khả năng
+Giải pháp giảm thiểu & Phương án dự phòng
+Faucet REST API không ổn định trên môi trường thử nghiệm
+Trung bình
+Giữ chế độ CSV offline song song, trình bày kết quả simulation có cơ sở lý thuyết rõ ràng.
+PL_proxy vẫn không đạt ≤ 3.2% sau live integration
+Cao
+Phân tích rõ trong báo cáo giới hạn vật lý của chu kỳ Prometheus 10s so với mạng carrier-grade < 50ms.
+Thời gian chạy Transfer Learning kéo dài
+Thấp
+Dataset Fat-tree có thể tái tạo tương tự bằng generate_standard_dataset.py để đẩy nhanh fine-tune.
+Sai số MAPE trên tuyến 5G/LTE mô phỏng cao (19.28% / 43.72%)
+Trung bình
+Phân tích nguyên nhân giá trị Mbps nhỏ/nhiễu cao; kiểm chứng chính trên int ↔ isp (1.07% tại 100 mẫu) & mpls_v2 (6.37%), kết hợp Hysteresis + Hold-down Timer.
+8. Giới hạn, Điều kiện vận hành và Rủi ro kỹ thuật
+8.1 Giới hạn hiện tại của hệ thống
+1. Khoảng trống tích hợp Live trên nhánh Hậu phát (Stub Execution): Trong chế độ huấn luyện/kiểm thử offline với CSV, SDNGymEnv.step() mới dừng ở việc ghi log hành động (stub) chứ chưa gọi trực tiếp API của Faucet Controller. Ngoài ra, target_dpid và target_port hiện mới truyền qua info dict chứ chưa tham gia vào hàm reward; khi vận hành live cần hoàn thiện ActionExecutor (ai_engine/online/action_executor.py) kết nối trực tiếp controller.
+2. Không khắc phục được lỗi vật lý thuần túy: Hệ thống chỉ thực thi lệnh ở tầng phần mềm (bật/tắt port logic, xóa/nạp flow rule, restart tiến trình switch, điều hướng sang link dự phòng). Nếu cáp vật lý bị đứt hẳn hoặc phần cứng hỏng nguồn mà không có tuyến dự phòng, hệ thống chỉ có thể cô lập lỗi chứ không thể tự phục hồi phần cứng.
+3. Phụ thuộc độ phủ và chất lượng Dataset: Để huấn luyện PPO không bị overfitting hoặc lặp episode, dataset cần đạt tối thiểu ≥ 500 mẫu có data_quality='OK' và có mặt đầy đủ các nhãn sự cố (kỳ vọng mỗi nhãn > 5% tổng số mẫu).
+8.2 Điều kiện tiên quyết để chạy
+Hạ tầng: Môi trường Linux (Ubuntu 20.04/22.04 hoặc WSL2), Mininet v2.3+, Faucet SDN Controller (:6653), Prometheus (:9091) với các exporter hoạt động ổn định.
+Thư viện: Python 3.8+, torch, gymnasium, stable-baselines3, pandas, scikit-learn.
+Độ dự phòng liên kết: Nhánh Tiền phát yêu cầu topology có ít nhất 2 tuyến WAN trở lên (ví dụ MPLS + 5G/INET) để có đích đến khi thực hiện preemptive steering.
+8.3 Rủi ro và Điểm cần lưu ý khi tinh chỉnh
+Rủi ro lọc nhiễu MAD cắt nhầm đỉnh tải thật: Nếu đặt hệ số n_sigma trong MADOutlierFilter quá nhỏ (ví dụ 1 hoặc 2), bộ lọc có thể coi nhầm một đợt tăng lưu lượng đột biến thực sự (real traffic burst) là điểm dị biệt và cắt phẳng nó đi, khiến LSTM dự báo thấp hơn thực tế và cắm cờ PRE-CONGESTION bị trễ.
+Rủi ro tràn biên Min-Max Scaling (Out-of-bounds): Khi lưu lượng thực tế vượt qua giá trị X_max của tập huấn luyện, giá trị sau chuẩn hóa sẽ vượt ngưỡng 1.0, dễ gây sai lệch suy luận cho cả LSTM và PPO. Hệ thống bắt buộc phải bật Clipping [0.0, 1.0] khi chạy live inference.
+Suy giảm hiệu năng khi mở rộng quy mô Topology: Khi chuyển từ Base Topology (3 switch) lên Linear (8 switch) hoặc Fat-tree (16 switch), thời gian phục hồi trung bình tăng tương ứng từ 26s lên 34s và 42s. Cần chạy bước Transfer Learning (fine-tune ~5,000 steps) cho từng quy mô mạng mới thay vì dùng trực tiếp trọng số cũ.
+9. Bản đồ File & Module Hệ thống (Codebase Reference cho Coder)
+Module
+Đường dẫn File chính
+Vai trò & Trạng thái
+Fault Injection
+fault_injection/fault_injector.py & scenarios/f01..f12
+Tiêm 12 kịch bản lỗi & ghi fault_log ISO-8601.
+Telemetry Collector & Parser
+ai_engine/telemetry/collector.py, context_metadata_parser.py, vector_assembler.py, prometheus_client.py
+Thu thập 8D State Vector + Context Metadata (dpid/port/cookie).
+Gym Environment & Loader
+ai_engine/environment/sdn_gym_env.py, dataset_loader.py
+Môi trường Gymnasium Closed-Loop Replay & chuẩn hóa CSV.
+Reward Calculator
+ai_engine/environment/reward_calculator.py
+Hàm thưởng Severity-Weighted bất đối xứng (SEVERITY_TABLE, EFFECTIVE_ACTIONS).
+PPO Train, Eval & Inference
+ai_engine/ppo_agent/train.py, evaluate.py, inference.py
+Train 100k (ppo_sdn_base_model.zip); inference.py chờ hoàn thiện ActionExecutor.
+Transfer Learning (PPO)
+ai_engine/ppo_agent/transfer_learning.py
+Đã viết code; chờ chạy Linear / Fat-tree.
+Proactive AI Engine (LSTM-TL)
+ai_engine/proactive/proactive_engine.py, lstm_model.py, preprocessing.py, bandwidth_predictor.py
+Dự báo Pure-LSTM + TL (W=12/6, H=2) & vòng lặp 10s.
+Proactive 3 Nguyên tắc
+ai_engine/proactive/admission_control.py, dampening_manager.py, flow_classifier.py
+NT3 Hysteresis (85%/70%), NT2 Hold-down (60s/30s), NT1 Score (Safety×Weight).
+SD-WAN Controller & PBR
+controller/sdwan/sdwan_controller.py, traffic_steerer.py, policy_engine.py, path_monitor.py
+Điều phối WAN, REST API :7070, steer_by_dscp() (fwmark + table 101–103).
+WAN Probes & Config
+controller/sdwan/probes/wan_prober.py, config/wan_paths.yaml, config/qos.yaml
+PassiveMultiMetricScraper, profile 5 đường WAN & QoS 5 lớp HTB.
+Proactive Data & Models
+data/proactive/ (int.csv, isp.csv, wan_*.csv, models/*.pt)
+Hoàn thành 15 thực nghiệm (lstm_*.pt, scaler_*.pkl).
+Telemetry Exporter
+controller/sdn/telemetry_exporter.py
+Exporter đọc trạng thái port/traffic từ kernel Linux.
+Dataset & Model (Reactive)
+data/sdn_telemetry_dataset.csv, data/models/ppo_sdn_base_model.zip
+Hoàn thành (4,031 dòng / 7 nhãn).
+10. Bảng thuật ngữ kỹ thuật cốt lõi
+Thuật ngữ
+Định nghĩa trong ngữ cảnh hệ thống
+MAPE-K
+Mô hình vòng lặp tự trị gồm 4 pha Monitor – Analyze – Plan – Execute xoay quanh kho tri thức chung (Knowledge).
+State Vector 8D (s_t)
+Vector 8 chiều biểu diễn trạng thái toàn cục của mạng tại bước thời gian t, hợp nhất từ số liệu Controller (CPU, RAM, OpenFlow) và Data Plane (Port down).
+Gauge vs. Delta Metric
+Gauge là giá trị đo tức thời tại thời điểm scrape; Delta là phần chênh lệch phát sinh trong đúng 1 chu kỳ 10s (Δx_t = x_t - x_{t-1}).
+Two-Tier Targeting
+Kiến trúc tách biệt giữa quyết định cấp Macro (AI chọn loại hành động a_t) và gắn kết cấp Micro (ContextMetadataParser xác định thiết bị/cổng đích DPID/Port/Cookie).
+Severity-Weighted Reward
+Hàm thưởng đánh trọng số theo mức độ nghiêm trọng của sự cố, thiết kế bất đối xứng (β ≥ |ρ|) để ép Agent ưu tiên cứu mạng và tránh can thiệp thừa (-2.5).
+Clip Range (ε = 0.35)
+Tham số giới hạn mức thay đổi chính sách trong hàm mục tiêu L^CLIP của PPO, giúp quá trình cập nhật trọng số ổn định.
+Transfer Learning & Layer Freezing
+Kỹ thuật kế thừa trọng số từ mô hình đã pre-train ở miền giàu dữ liệu sang miền ít dữ liệu; đóng băng tầng đầu (requires_grad = False) để tránh catastrophic forgetting.
+Hysteresis (85% / 70%)
+Cơ chế hai ngưỡng trễ khi cắm/gỡ cờ PRE-CONGESTION nhằm tránh trạng thái bật/tắt cờ liên tục khi lưu lượng dao động quanh ngưỡng.
+Admission Control (NT3) & Least Bad Fallback
+Nguyên tắc cô lập các tuyến đang mang cờ PRE-CONGESTION khỏi danh sách nhận lưu lượng mới; chỉ chọn tuyến ít xấu nhất (emergency=True) khi mọi tuyến UP đều nghẽn.
+Hold-down Timer & Emergency Override (NT2)
+Bộ đếm khóa tuyến (30s Elastic / 60s Real-time) sau khi chuyển hướng để chống flapping; tự động bị vô hiệu hóa ngay lập tức nếu tuyến hiện tại sập (DOWN) hoặc mất gói > 30%.
+Policy-Based Routing (PBR / fwmark)
+Cơ chế dùng iptables -t mangle ánh xạ DSCP 6-bit (46/26/18/10) sang fwmark (10/20) kết hợp ip rule và bảng định tuyến riêng (101=MPLS, 102=FIVEG, 103=INET) để rẽ nhánh từng loại luồng trên Linux gateway.
+Closed-Loop Replay (Offline Gym)
+Cơ chế mô phỏng chuyển đổi trạng thái trong SDNGymEnv khi thực hiện hành động offline trên CSV (_is_healed = True, δ → 0) mà không cần Mininet live.
+Ghi chú về hình minh họa
+Các hình trong tài liệu (Hình 1–4) là sơ đồ khái niệm được dựng lại từ mô tả kiến trúc và thông số trong tài liệu nguồn. Hình đồ thị Hysteresis là ví dụ minh họa nguyên lý, không phải số liệu đo thực nghiệm. Toàn bộ nội dung kỹ thuật, tham số thuật toán, luồng xử lý Tiền phát/Hậu phát, tiến độ và kết quả thực nghiệm được tổng hợp và đối chiếu trực tiếp với mã nguồn của dự án.
