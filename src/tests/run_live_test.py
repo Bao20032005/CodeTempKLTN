@@ -15,13 +15,18 @@ Usage:
 Requires: sudo, Mininet, OVS, FRR, iperf3, venv with numpy/torch/sklearn
 """
 
+import argparse
 import sys
 import os
 import time
 import subprocess
 import threading
 import signal
+import json
 from pathlib import Path
+from datetime import datetime
+from dataclasses import dataclass, field
+from typing import List, Dict, Any
 
 # Use the current Python executable (should be from venv)
 PYTHON = sys.executable
@@ -29,96 +34,279 @@ PYTHON = sys.executable
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
+# =============================================================================
+# UI / Presentation Helpers
+# =============================================================================
+
+class Colors:
+    """ANSI color codes"""
+    RESET = '\033[0m'
+    BOLD = '\033[1m'
+    DIM = '\033[2m'
+
+    # Foreground
+    RED = '\033[91m'
+    GREEN = '\033[92m'
+    YELLOW = '\033[93m'
+    BLUE = '\033[94m'
+    MAGENTA = '\033[95m'
+    CYAN = '\033[96m'
+    WHITE = '\033[97m'
+
+    # Background
+    BG_RED = '\033[101m'
+    BG_GREEN = '\033[102m'
+    BG_YELLOW = '\033[103m'
+    BG_BLUE = '\033[104m'
+
+class Icons:
+    """Unicode icons for pretty output"""
+    CHECK = '✅'
+    CROSS = '❌'
+    WARNING = '⚠️'
+    INFO = 'ℹ️'
+    ROCKET = '🚀'
+    GEAR = '⚙️'
+    CHART = '📊'
+    LOGS = '📝'
+    NETWORK = '🌐'
+    BRAIN = '🧠'
+    TIMER = '⏱️'
+    SHIELD = '🛡️'
+    LIGHTNING = '⚡'
+    TARGET = '🎯'
+    CLEAN = '🧹'
+    WAIT = '⏳'
+    PASS = '✅ PASS'
+    FAIL = '❌ FAIL'
+    SKIP = '⏭️ SKIP'
+
+def print_banner(title: str, color=Colors.CYAN, width=70):
+    """Print a styled banner"""
+    print(f"\n{color}{Colors.BOLD}{'═' * width}{Colors.RESET}")
+    print(f"{color}{Colors.BOLD}  {title.center(width - 4)}{Colors.RESET}")
+    print(f"{color}{Colors.BOLD}{'═' * width}{Colors.RESET}\n")
+
+def print_section(title: str, icon: str = ''):
+    """Print a section header"""
+    print(f"\n{Colors.BOLD}{Colors.BLUE}{icon}  {title}{Colors.RESET}")
+    print(f"{Colors.BLUE}{'─' * (len(title) + 4)}{Colors.RESET}")
+
+def print_step(num: int, total: int, title: str):
+    """Print a test step header"""
+    print(f"\n{Colors.BOLD}{Colors.MAGENTA}▶  Step {num}/{total}: {title}{Colors.RESET}")
+
+def print_ok(msg: str):
+    print(f"  {Colors.GREEN}{Icons.CHECK} {msg}{Colors.RESET}")
+
+def print_fail(msg: str):
+    print(f"  {Colors.RED}{Icons.CROSS} {msg}{Colors.RESET}")
+
+def print_warn(msg: str):
+    print(f"  {Colors.YELLOW}{Icons.WARNING} {msg}{Colors.RESET}")
+
+def print_info(msg: str):
+    print(f"  {Colors.CYAN}{Icons.INFO} {msg}{Colors.RESET}")
+
+def print_dim(msg: str):
+    print(f"  {Colors.DIM}{msg}{Colors.RESET}")
+
+def print_kv(key: str, value: str, indent=2):
+    """Print key-value pair nicely"""
+    print(f"  {' ' * indent}{Colors.BOLD}{key}:{Colors.RESET} {value}")
+
+def print_progress_bar(current: int, total: int, prefix='', width=40):
+    """Print a progress bar"""
+    pct = current / total if total > 0 else 0
+    filled = int(width * pct)
+    bar = '█' * filled + '░' * (width - filled)
+    print(f"\r  {prefix} [{Colors.CYAN}{bar}{Colors.RESET}] {pct*100:.0f}%", end='', flush=True)
+    if current == total:
+        print()
+
+class TestResult:
+    """Container for test result with metadata"""
+    def __init__(self, name: str, passed: bool, details: str = '', duration: float = 0.0):
+        self.name = name
+        self.passed = passed
+        self.details = details
+        self.duration = duration
+        self.timestamp = datetime.now().isoformat()
+
+    def to_dict(self):
+        return {
+            'name': self.name,
+            'passed': self.passed,
+            'details': self.details,
+            'duration': round(self.duration, 2),
+            'timestamp': self.timestamp
+        }
+
+
+# =============================================================================
+# Live Test Runner
+# =============================================================================
+
 class LiveTestRunner:
-    def __init__(self):
+    def __init__(self, mode: str = "e2e", dry_run: bool = False, warmup_sec: float = 130.0):
+        self.mode = mode
+        self.dry_run = dry_run
+        self.warmup_sec = warmup_sec
+        self.phase = 14 if mode == "e2e" else 10
         self.topo_proc = None
         self.running = False
+        self.results: List[TestResult] = []
+        self.start_time = None
+        self.log_file = Path("data/logs/lstm_live_predictions.jsonl")
 
     def aggressive_cleanup(self):
         """Aggressive cleanup before starting"""
-        print("Aggressive cleanup...")
-        subprocess.run(["sudo", "mn", "-c"], capture_output=True, timeout=30)
-        subprocess.run(["sudo", "pkill", "-9", "-f", "mininet"], capture_output=True)
-        subprocess.run(["sudo", "pkill", "-9", "-f", "ovs-vswitchd"], capture_output=True)
-        subprocess.run(["sudo", "pkill", "-9", "-f", "ovsdb-server"], capture_output=True)
-        subprocess.run(["sudo", "pkill", "-9", "-f", "ryu-manager"], capture_output=True)
-        subprocess.run(["sudo", "pkill", "-9", "-f", "faucet"], capture_output=True)
-        subprocess.run(["sudo", "pkill", "-9", "-f", "telemetry_exporter"], capture_output=True)
-        subprocess.run(["sudo", "pkill", "-9", "-f", "sdwan_controller"], capture_output=True)
+        print_section("Aggressive Cleanup", Icons.CLEAN)
+
+        cleanup_tasks = [
+            ("mn -c", ["sudo", "mn", "-c"]),
+            ("pkill mininet", ["sudo", "pkill", "-9", "-f", "mininet"]),
+            ("pkill ovs-vswitchd", ["sudo", "pkill", "-9", "-f", "ovs-vswitchd"]),
+            ("pkill ovsdb-server", ["sudo", "pkill", "-9", "-f", "ovsdb-server"]),
+            ("pkill ryu-manager", ["sudo", "pkill", "-9", "-f", "ryu-manager"]),
+            ("pkill faucet", ["sudo", "pkill", "-9", "-f", "faucet"]),
+            ("pkill telemetry_exporter", ["sudo", "pkill", "-9", "-f", "telemetry_exporter"]),
+            ("pkill sdwan_controller", ["sudo", "pkill", "-9", "-f", "sdwan_controller"]),
+        ]
+
+        for name, cmd in cleanup_tasks:
+            try:
+                subprocess.run(cmd, capture_output=True, timeout=10)
+                print_ok(f"{name}")
+            except:
+                print_dim(f"{name} (skipped)")
+
         # Clean OVS bridges
         for br in ["br0", "WAN_MPLS", "WAN_FIVEG", "WAN_INET", "WAN_VPN", "WAN_LTE"]:
             subprocess.run(["sudo", "ovs-vsctl", "--if-exists", "del-br", br], capture_output=True)
+        print_ok("OVS bridges cleaned")
+
         # Delete stale veth interfaces
-        result = subprocess.run(["sudo", "ip", "-o", "link", "show", "type", "veth"], capture_output=True, text=True)
+        result = subprocess.run(["sudo", "ip", "-o", "link", "show", "type", "veth"],
+                                capture_output=True, text=True)
+        deleted = 0
         for line in result.stdout.split('\n'):
-            if 'veth' in line or 'blgw' in line or 'ntd1' in line or 'hcmd' in line or 'dcgw' in line:
+            if any(x in line for x in ['veth', 'blgw', 'ntd1', 'hcmd', 'dcgw']):
                 parts = line.split(':')
                 if len(parts) >= 2:
                     iface = parts[1].strip().split('@')[0]
                     subprocess.run(["sudo", "ip", "link", "del", iface], capture_output=True)
+                    deleted += 1
+        print_ok(f"Stale veth interfaces removed: {deleted}")
+
+        subprocess.run(
+            [
+                "sudo", "rm", "-f",
+                "/tmp/sdn_flow_errors", "/tmp/sdn_cpu_boost", "/tmp/sdn_fsent_boost",
+                "/tmp/sdn_disconnections", "/tmp/sdn_controller_reset", "/tmp/sdn_extra_ports_down",
+            ],
+            capture_output=True,
+        )
         time.sleep(2)
 
-    def start_topology_phase10(self):
-        """Start Mininet + SDWAN Controller together using Phase 10"""
-        print(f"\n{'='*60}")
-        print("Starting Mininet Phase 10 (with SDWAN Controller)...")
-        print(f"{'='*60}")
+    def start_topology(self, phase: int = 14):
+        """Start Mininet + SDWAN Controller (+ Phase 14 SDN Exporters) together."""
+        print_banner(f"STARTING MININET PHASE {phase} + CONTROLLERS", Colors.BLUE)
 
         self.aggressive_cleanup()
 
-        # Start enterprise_topo.py with --phase 10 --daemon
-        # This starts Mininet AND SDWANController together with mininet_gws
-        # and keeps running until Ctrl+C
+        print_info(f"Launching enterprise_topo.py --phase={phase} --daemon")
         self.topo_proc = subprocess.Popen(
             ["sudo", "-E", PYTHON, "topology/enterprise_topo.py",
-             "--phase=10", "--daemon"],
+             f"--phase={phase}", "--daemon"],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1
         )
 
-        # Wait for "SD-WAN Controller active"
-        print("Waiting for Mininet + Controller to start...")
+        # Wait for controller + (optional) Phase 14 SDN Exporters
+        print_section("Waiting for Controller", Icons.WAIT)
         controller_ready = False
+        sdn_ready = (phase < 14)
         start_time = time.time()
+        topo_lines = []
 
         for line in self.topo_proc.stdout:
-            print(f"  [Topo] {line.strip()}")
-            if "SD-WAN Controller active" in line or "REST API started" in line:
-                print("✅ SDWAN Controller active")
+            clean_line = line.strip()
+            topo_lines.append(clean_line)
+
+            # Show important lines only
+            if any(kw in clean_line for kw in [
+                'PHASE', 'NET', 'WAN', 'SD-WAN', 'OSPF', 'VRRP',
+                'HAProxy', 'Controller', 'API', 'Error', 'RTNETLINK', 'SDN'
+            ]):
+                print_dim(f"[Topo] {clean_line}")
+
+            if "SD-WAN Controller active" in clean_line or "REST API started" in clean_line:
+                print_ok("SDWAN Controller active (API: http://localhost:7070)")
                 controller_ready = True
-            if "Error creating interface pair" in line or "RTNETLINK answers: File exists" in line:
-                print("❌ Interface conflict detected!")
-            if controller_ready:
+            if "SDN Controller & Telemetry Exporters active" in clean_line or "DAEMON" in clean_line:
+                print_ok("Phase 14 SDN Telemetry Exporters active (:9302, :9303)")
+                sdn_ready = True
+            if "Error creating interface pair" in clean_line or "RTNETLINK answers: File exists" in clean_line:
+                print_warn("Interface conflict detected!")
+            if controller_ready and sdn_ready:
                 break
-            if time.time() - start_time > 180:
-                print("❌ Startup timeout (180s)")
+            if time.time() - start_time > 210:
+                print_fail("Startup timeout (210s)")
                 break
 
         if not controller_ready:
-            print("❌ Controller failed to start")
+            print_fail("Controller failed to start")
             if self.topo_proc:
                 self.topo_proc.terminate()
             raise RuntimeError("Controller startup failed")
 
         # Wait for OSPF convergence
-        print("Waiting for OSPF convergence (30s)...")
-        time.sleep(30)
+        print_section("OSPF Convergence", Icons.TIMER)
+        for i in range(30, 0, -5):
+            print_progress_bar(30 - i, 30, f"Waiting {i}s ")
+            time.sleep(5)
+        print_ok("OSPF convergence complete")
 
-        # Verify controller API
+        # Verify controller API & Phase 14 exporters
         self._wait_for_api()
+        if phase >= 14:
+            self._wait_for_exporters()
+
+    def start_topology_phase10(self):
+        """Backward-compatible wrapper cho Phase 10."""
+        self.start_topology(phase=10)
+
+    def _wait_for_exporters(self, timeout=30):
+        """Wait for Phase 14 Faucet (:9302) and Gauge (:9303) exporters."""
+        import requests
+        print_section("SDN Exporters Health Check", Icons.NETWORK)
+        start = time.time()
+        while time.time() - start < timeout:
+            try:
+                r1 = requests.get("http://localhost:9302/metrics", timeout=2)
+                r2 = requests.get("http://localhost:9303/metrics", timeout=2)
+                if r1.status_code == 200 and r2.status_code == 200:
+                    print_ok("Exporters healthy: :9302 (Faucet) & :9303 (Gauge)")
+                    return True
+            except Exception:
+                pass
+            time.sleep(1)
+        raise RuntimeError("SDN Telemetry Exporters (:9302/:9303) not ready")
 
     def _wait_for_api(self, timeout=30):
         """Wait for REST API to be ready"""
         import requests
+        print_section("API Health Check", Icons.NETWORK)
         start = time.time()
         while time.time() - start < timeout:
             try:
                 r = requests.get("http://localhost:7070/api/health", timeout=2)
                 if r.status_code == 200:
                     health = r.json()
-                    print(f"✅ API healthy: {health.get('paths_up')} paths up, proactive={health.get('proactive_enabled')}")
+                    print_ok(f"API healthy: {health.get('paths_up')} paths up, proactive={health.get('proactive_enabled')}")
                     return True
             except:
                 pass
@@ -127,48 +315,138 @@ class LiveTestRunner:
 
     def run_tests(self):
         """Run comprehensive test suite"""
-        print(f"\n{'='*60}")
-        print("Running Live LSTM Tests...")
-        print(f"{'='*60}")
+        if self.mode == "e2e":
+            print_banner("RUNNING LIVE E2E SELF-HEALING TESTS (PPO + LSTM)", Colors.MAGENTA)
+            cmd = [
+                "sudo", "-E", PYTHON, "tests/live_test_e2e_self_healing.py",
+                "--dry-run" if self.dry_run else "--live",
+                "--warmup", str(self.warmup_sec),
+            ]
+            timeout_sec = max(600, int(self.warmup_sec) + 750)
+        else:
+            print_banner("RUNNING LIVE LSTM TESTS", Colors.MAGENTA)
+            cmd = ["sudo", "-E", PYTHON, "tests/live_test_lstm.py"]
+            timeout_sec = 300
 
         result = subprocess.run(
-            ["sudo", "-E", PYTHON, "tests/live_test_lstm.py"],
+            cmd,
             capture_output=True,
             text=True,
-            timeout=300
+            timeout=timeout_sec
         )
 
-        print(result.stdout)
-        if result.stderr:
-            print(f"STDERR: {result.stderr}")
+        # Parse test output for results
+        self._parse_test_output(result.stdout)
+
+        # Print formatted output
+        self._print_formatted_output(result.stdout, result.stderr)
 
         return result.returncode == 0
 
+    def _parse_test_output(self, output: str):
+        """Parse test output to extract results"""
+        lines = output.split('\n')
+        in_summary = False
+        for line in lines:
+            if 'TEST SUMMARY' in line:
+                in_summary = True
+                continue
+            if in_summary and 'Overall:' in line:
+                # Extract pass/fail counts
+                parts = line.split()
+                if len(parts) >= 3:
+                    pass_fail = parts[2]  # e.g., "8/8"
+                    try:
+                        passed, total = map(int, pass_fail.split('/'))
+                        self.results.append(TestResult(
+                            name="OVERALL",
+                            passed=(passed == total),
+                            details=f"{passed}/{total} tests passed",
+                        ))
+                    except:
+                        pass
+                break
+            if in_summary and ('PASS' in line or 'FAIL' in line):
+                # Extract test name
+                parts = line.split()
+                if len(parts) >= 2:
+                    status = parts[0]
+                    name = ' '.join(parts[1:])
+                    self.results.append(TestResult(
+                        name=name,
+                        passed=(status == 'PASS'),
+                    ))
+
+    def _print_formatted_output(self, stdout: str, stderr: str):
+        """Print formatted test output"""
+        print(f"\n{Colors.BOLD}{Colors.CYAN}{'='*70}{Colors.RESET}")
+        print(f"{Colors.BOLD}{Colors.CYAN}  TEST OUTPUT{Colors.RESET}")
+        print(f"{Colors.BOLD}{Colors.CYAN}{'='*70}{Colors.RESET}")
+
+        # Filter and format key lines
+        for line in stdout.split('\n'):
+            if any(kw in line for kw in ['STEP', 'PASS', 'FAIL', '✅', '❌', '⚠️', 'ℹ️', '▶']):
+                if 'PASS' in line and 'FAIL' not in line:
+                    print(f"  {Colors.GREEN}{line}{Colors.RESET}")
+                elif 'FAIL' in line:
+                    print(f"  {Colors.RED}{line}{Colors.RESET}")
+                elif '⚠️' in line or 'WARNING' in line.upper():
+                    print(f"  {Colors.YELLOW}{line}{Colors.RESET}")
+                elif '▶' in line or 'STEP' in line:
+                    print(f"  {Colors.BOLD}{Colors.MAGENTA}{line}{Colors.RESET}")
+                else:
+                    print(f"  {line}")
+
+        if stderr:
+            print(f"\n  {Colors.RED}STDERR:{Colors.RESET}")
+            for line in stderr.split('\n')[:10]:
+                if line.strip():
+                    print(f"  {Colors.RED}{line}{Colors.RESET}")
+
     def cleanup(self):
         """Clean up processes"""
-        print("\nCleaning up...")
+        print_section("Cleanup", Icons.CLEAN)
         if self.topo_proc:
-            # Send SIGINT (Ctrl+C) to trigger proper cleanup in enterprise_topo.py
+            print_info("Sending SIGINT to topology process...")
             self.topo_proc.send_signal(signal.SIGINT)
             try:
                 self.topo_proc.wait(timeout=15)
+                print_ok("Topology process terminated gracefully")
             except:
                 self.topo_proc.kill()
+                print_warn("Topology process killed")
         self.aggressive_cleanup()
-        print("✅ Cleanup done")
+        print_ok("Cleanup complete")
+
+    def get_summary(self) -> Dict[str, Any]:
+        """Get test run summary"""
+        elapsed = time.time() - self.start_time if self.start_time else 0
+        passed = sum(1 for r in self.results if r.passed)
+        total = len([r for r in self.results if r.name != 'OVERALL'])
+
+        return {
+            'timestamp': datetime.now().isoformat(),
+            'elapsed_seconds': round(elapsed, 1),
+            'total_tests': total,
+            'passed': passed,
+            'failed': total - passed,
+            'success_rate': round(passed / total * 100, 1) if total > 0 else 0,
+            'results': [r.to_dict() for r in self.results],
+        }
 
     def run(self):
         """Run full test suite"""
+        self.start_time = time.time()
         self.running = True
         try:
-            self.start_topology_phase10()
+            self.start_topology(phase=self.phase)
             success = self.run_tests()
             return success
         except KeyboardInterrupt:
-            print("\nInterrupted by user")
+            print(f"\n{Colors.YELLOW}{Icons.WARNING} Interrupted by user{Colors.RESET}")
             return False
         except Exception as e:
-            print(f"Error: {e}")
+            print(f"\n{Colors.RED}{Icons.CROSS} Error: {e}{Colors.RESET}")
             import traceback
             traceback.print_exc()
             return False
@@ -176,40 +454,91 @@ class LiveTestRunner:
             self.cleanup()
 
 
+def _parse_args():
+    parser = argparse.ArgumentParser(description="Live SD-WAN & PPO Self-Healing Test Runner")
+    parser.add_argument(
+        "--mode",
+        choices=["e2e", "lstm"],
+        default="e2e",
+        help="e2e = Phase 14 PPO + LSTM thực chiến (mặc định); lstm = Phase 10 LSTM legacy",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Chạy ActionExecutor của PPO ở chế độ dry-run (chỉ áp dụng cho mode=e2e)",
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Chạy ActionExecutor của PPO ở chế độ live thực thi thật (mặc định cho mode=e2e)",
+    )
+    parser.add_argument(
+        "--warmup",
+        type=float,
+        default=130.0,
+        help="Thời gian warm-up LSTM ở Stage 1 cho mode=e2e (giây)",
+    )
+    return parser.parse_args()
+
+
 def main():
-    print("LIVE LSTM SD-WAN END-TO-END TEST RUNNER")
-    print("=" * 60)
-    print("This will:")
-    print("  1. Aggressive cleanup (mn -c + kill + delete veth)")
-    print("  2. Start Mininet Phase 10 (Mininet + SDWAN Controller)")
-    print("  3. Wait for OSPF convergence + Controller ready")
-    print("  4. Run comprehensive tests")
-    print("  5. Cleanup")
+    args = _parse_args()
+    dry_run = True if args.dry_run and not args.live else False
+    phase = 14 if args.mode == "e2e" else 10
+
+    print_banner(f"LIVE {'PPO + LSTM E2E' if args.mode == 'e2e' else 'LSTM'} TEST RUNNER", Colors.CYAN, 80)
+
+    print(f"{Colors.BOLD}This will run the complete test pipeline:{Colors.RESET}")
+    steps = [
+        (Icons.CLEAN, "Aggressive cleanup (mn -c + kill + delete veth + /tmp flags)"),
+        (Icons.ROCKET, f"Start Mininet Phase {phase} (Mininet + SDWAN Controller{' + SDN Exporters' if phase >= 14 else ''})"),
+        (Icons.TIMER, "Wait for OSPF convergence + API/Exporters ready"),
+        (Icons.BRAIN, "Run 7-stage PPO + LSTM live self-healing suite" if args.mode == "e2e" else "Run 8 LSTM/SD-WAN tests"),
+        (Icons.CLEAN, "Cleanup"),
+    ]
+    for i, (icon, desc) in enumerate(steps, 1):
+        print(f"  {Colors.BOLD}{i}.{Colors.RESET} {icon}  {desc}")
     print()
 
     # Check sudo
     if os.geteuid() != 0:
-        print("❌ This script requires sudo. Run with:")
-        print(f"   sudo -E {PYTHON} tests/run_live_test.py")
+        print_fail(f"This script requires sudo. Run with:")
+        print_info(f"sudo -E {PYTHON} tests/run_live_test.py --mode {args.mode}")
         return 1
 
     # Check Mininet
     if not Path("/usr/bin/mn").exists() and not Path("/usr/local/bin/mn").exists():
-        print("❌ Mininet not found. Install with: sudo apt install mininet")
+        print_fail("Mininet not found. Install with: sudo apt install mininet")
         return 1
 
-    runner = LiveTestRunner()
+    runner = LiveTestRunner(mode=args.mode, dry_run=dry_run, warmup_sec=args.warmup)
     success = runner.run()
 
+    # Print final summary
+    summary = runner.get_summary()
+    print_banner("FINAL SUMMARY", Colors.GREEN if success else Colors.RED, 80)
+
+    print_kv("Timestamp", summary['timestamp'])
+    print_kv("Duration", f"{summary['elapsed_seconds']}s")
+    print_kv("Tests Run", str(summary['total_tests']))
+    print_kv("Passed", f"{Colors.GREEN}{summary['passed']}{Colors.RESET}")
+    print_kv("Failed", f"{Colors.RED}{summary['failed']}{Colors.RESET}")
+    print_kv("Success Rate", f"{Colors.BOLD}{summary['success_rate']}%{Colors.RESET}")
+
+    print(f"\n{Colors.BOLD}Test Details:{Colors.RESET}")
+    for r in summary['results']:
+        if r['name'] == 'OVERALL':
+            continue
+        status = f"{Colors.GREEN}{Icons.PASS}{Colors.RESET}" if r['passed'] else f"{Colors.RED}{Icons.FAIL}{Colors.RESET}"
+        print(f"  {status}  {r['name']}")
+        if r['details']:
+            print(f"      {Colors.DIM}{r['details']}{Colors.RESET}")
+
     if success:
-        print(f"\n{'='*60}")
-        print("🎉 ALL TESTS PASSED!")
-        print(f"{'='*60}")
+        print(f"\n{Colors.BG_GREEN}{Colors.BOLD}{Colors.WHITE} 🎉 ALL TESTS PASSED! {Colors.RESET}")
         return 0
     else:
-        print(f"\n{'='*60}")
-        print("❌ SOME TESTS FAILED")
-        print(f"{'='*60}")
+        print(f"\n{Colors.BG_RED}{Colors.BOLD}{Colors.WHITE} ❌ SOME TESTS FAILED {Colors.RESET}")
         return 1
 
 

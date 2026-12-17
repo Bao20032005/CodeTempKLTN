@@ -76,7 +76,10 @@ class ContextMetadataParser:
 
             # 2. Phát hiện lỗi OpenFlow (of_errors_total > 0)
             elif "of_errors_total" in name and val > 0.0:
+                m_dp = re.search(r'dp_name="([^"]+)"', name)
                 m_cookie = re.search(r'cookie="([^"]+)"', name)
+                if m_dp and not metadata.target_dpid:
+                    metadata.target_dpid = m_dp.group(1)
                 if m_cookie:
                     metadata.error_cookie = m_cookie.group(1)
                 elif not metadata.error_cookie:

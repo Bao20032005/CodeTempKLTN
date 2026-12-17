@@ -21,7 +21,7 @@ import logging
 import json
 import os
 import sys
-from typing import Optional, Dict, List, Any #mới thêm vô
+from typing import Optional, Dict, List, Any
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..'))
 
@@ -36,6 +36,14 @@ from controller.sdwan.probes.wan_prober import PassiveBandwidthScraper, PassiveM
 from controller.sdwan.models.path_state  import PathStatus
 from controller.sdwan.models.traffic_class import TrafficClass
 from ai_engine.proactive import ProactiveEngine, FlowInfo, load_capacity_from_wan_paths
+
+# PPO Inference integration
+try:
+    from ai_engine.ppo_agent.inference import SDNInference
+    HAS_PPO_INFERENCE = True
+except ImportError:
+    HAS_PPO_INFERENCE = False
+    SDNInference = None
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -68,7 +76,16 @@ class SDWANController:
                  enable_proactive: bool = True,
                  proactive_model_dir: Optional[str] = None,
                  steering_mode: str = 'pbr',
-                 path_monitor: Optional[PathMonitor] = None):
+                 path_monitor: Optional[PathMonitor] = None,
+                 # PPO Self-Healing (Reactive) integration
+                 enable_ppo: bool = False,
+                 ppo_model_path: Optional[str] = None,
+                 ppo_scaler_path: Optional[str] = None,
+                 ppo_dry_run: bool = True,
+                 ppo_faucet_url: Optional[str] = None,
+                 ppo_config_path: str = "config/telemetry_config.yaml",
+                 ppo_interval_sec: float = 10.0,
+                 ppo_log_path: Optional[str] = None):
         """
         mininet_gws: {site_code: mininet_host}
           VD: {'BL': bl_gw, 'NT': nt_dist01, 'HCM': hcm_dist01, 'DC': dc_sp_gw}
@@ -81,12 +98,36 @@ class SDWANController:
         proactive_model_dir: Thư mục chứa lstm_{mpls,5g,inet}.pt & scaler_*.pkl.
         steering_mode:       'pbr' (Policy-Based Routing theo DSCP) hoặc 'primary'.
         path_monitor:        PathMonitor inject tùy chọn (hữu ích cho test standalone).
+
+        # PPO Self-Healing (Reactive) integration
+        enable_ppo:          Bật PPO inference loop cho self-healing SDN.
+        ppo_model_path:      Đường dẫn PPO model .zip (không cần đuôi .zip).
+                             Mặc định: data/models/ppo_sdn_base_model
+        ppo_scaler_path:     Đường dẫn MinMaxScaler .joblib.
+                             Mặc định: data/models/scaler.joblib
+        ppo_dry_run:         True = dry-run (chỉ log, không tác động Faucet). Mặc định: True.
+        ppo_faucet_url:      Faucet REST API URL. Mặc định: http://localhost:9302
+        ppo_config_path:     Config telemetry YAML cho TelemetryCollector.
+        ppo_interval_sec:    Chu kỳ PPO inference (giây). Mặc định: 10.0 (sync với control_interval).
+        ppo_log_path:        File log quyết định PPO JSONL. Mặc định: data/logs/ppo_inference_decisions.jsonl
         """
         self.mininet_gws      = mininet_gws
         self.probe_interval   = probe_interval
         self.control_interval = control_interval
         self.api_port         = api_port
         self.steering_mode    = steering_mode if steering_mode in ('pbr', 'primary') else 'pbr'
+
+        # PPO Self-Healing configuration
+        self.ppo_enabled         = enable_ppo
+        self.ppo_model_path      = ppo_model_path or "data/models/ppo_sdn_base_model"
+        self.ppo_scaler_path     = ppo_scaler_path or "data/models/scaler.joblib"
+        self.ppo_dry_run         = ppo_dry_run
+        self.ppo_faucet_url      = ppo_faucet_url or "http://localhost:9302"
+        self.ppo_config_path     = ppo_config_path
+        self.ppo_interval_sec    = ppo_interval_sec
+        self.ppo_log_path        = ppo_log_path or "data/logs/ppo_inference_decisions.jsonl"
+        self.ppo_inference: Optional[SDNInference] = None
+        self._ppo_thread: Optional[threading.Thread] = None
 
         # Components
         self._gw_locks = {
@@ -192,7 +233,11 @@ class SDWANController:
                 f'steering_mode={self.steering_mode})'
             )
 
-        # 3. Bắt đầu control loop
+        # 3. Bắt đầu PPO Inference loop (nếu bật)
+        if self.ppo_enabled:
+            self.start_ppo_inference()
+
+        # 4. Bắt đầu control loop
         self._stopping = False
         self._running = True
         self._control_thread = threading.Thread(
@@ -203,7 +248,7 @@ class SDWANController:
         self._control_thread.start()
         logger.info(f'Control loop started (interval={self.control_interval}s)')
 
-        # 4. Bắt đầu REST API (Flask hoặc stdlib ThreadingHTTPServer fallback)
+        # 5. Bắt đầu REST API (Flask hoặc stdlib ThreadingHTTPServer fallback)
         if self.app:
             self._api_thread = threading.Thread(
                 target=lambda: self.app.run(
@@ -221,6 +266,9 @@ class SDWANController:
         print(f'[SDWAN] Controller started')
         print(f'[SDWAN] REST API: http://localhost:{self.api_port}')
         print(f'[SDWAN] Status:   http://localhost:{self.api_port}/api/status')
+        if self.ppo_enabled:
+            print(f'[SDWAN] PPO Self-Healing: ENABLED (dry_run={self.ppo_dry_run}, interval={self.ppo_interval_sec}s)')
+            print(f'[SDWAN] PPO Decisions Log: {self.ppo_log_path}')
 
     def stop(self):
         """Dừng controller."""
@@ -229,11 +277,95 @@ class SDWANController:
         self.monitor.stop()
         if self.proactive:
             self.proactive.stop()
+        # Stop PPO Inference
+        if self.ppo_inference:
+            self.ppo_inference.stop()
+        if self._ppo_thread and self._ppo_thread.is_alive():
+            self._ppo_thread.join(timeout=10)
         if hasattr(self.app, 'shutdown'):
             self.app.shutdown()
         if self._control_thread and self._control_thread.is_alive():
             self._control_thread.join(timeout=10)
         logger.info('SD-WAN Controller stopped')
+
+    # ─────────────────────────────────────────
+    # PPO Self-Healing Integration
+    # ─────────────────────────────────────────
+
+    def start_ppo_inference(self):
+        """Khởi động PPO inference loop background thread."""
+        if not self.ppo_enabled:
+            logger.warning("[SDWAN] PPO not enabled — skipping start_ppo_inference")
+            return
+        if not HAS_PPO_INFERENCE:
+            logger.error("[SDWAN] PPO Inference module not available (import failed)")
+            return
+        if self.ppo_inference is not None:
+            logger.warning("[SDWAN] PPO Inference already running")
+            return
+
+        logger.info("[SDWAN] Starting PPO Inference Engine...")
+        self.ppo_inference = SDNInference(
+            model_path=self.ppo_model_path,
+            scaler_path=self.ppo_scaler_path,
+            dry_run=self.ppo_dry_run,
+            interval_sec=self.ppo_interval_sec,
+            faucet_api_url=self.ppo_faucet_url,
+            log_path=self.ppo_log_path,
+            config_path=self.ppo_config_path,
+        )
+        try:
+            self.ppo_inference.load_model()
+            self.ppo_inference.load_scaler()
+            self.ppo_inference.setup_collector()
+            self.ppo_inference.setup_executor()
+            self.ppo_inference.setup_log()
+        except Exception as e:
+            logger.error(f"[SDWAN] Failed to initialize PPO Inference: {e}")
+            self.ppo_inference = None
+            raise
+
+        # Run in background thread
+        self._ppo_thread = threading.Thread(
+            target=self.ppo_inference.run_loop,
+            name="ppo-inference-loop",
+            daemon=True,
+        )
+        self._ppo_thread.start()
+        logger.info("[SDWAN] PPO Inference started (dry_run=%s, interval=%.1fs)", self.ppo_dry_run, self.ppo_interval_sec)
+
+    def get_ppo_status(self) -> dict:
+        """Lấy trạng thái PPO Inference cho REST API."""
+        if not self.ppo_enabled or not self.ppo_inference:
+            return {'enabled': False, 'running': False}
+        return {
+            'enabled': True,
+            'running': self._ppo_thread is not None and self._ppo_thread.is_alive(),
+            'dry_run': self.ppo_dry_run,
+            'interval_sec': self.ppo_interval_sec,
+            'model_path': self.ppo_model_path,
+            'scaler_path': self.ppo_scaler_path,
+            'faucet_url': self.ppo_faucet_url,
+            'log_path': self.ppo_log_path,
+        }
+
+    def get_ppo_recent_decisions(self, limit: int = 50) -> list:
+        """Đọc các quyết định PPO gần đây từ JSONL log."""
+        try:
+            from pathlib import Path
+            log_path = Path(self.ppo_log_path)
+            if not log_path.exists():
+                return []
+            decisions = []
+            with open(log_path, 'r', encoding='utf-8') as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        decisions.append(json.loads(line))
+            return decisions[-limit:]
+        except Exception as e:
+            logger.error(f"[SDWAN] Failed to read PPO decisions log: {e}")
+            return []
 
     # ─────────────────────────────────────────
     # Control Loop
@@ -829,10 +961,14 @@ class SDWANController:
             return {'status': 'reloaded'}, 200
         if key == ('GET', '/api/health'):
             up_count = len(self.monitor.get_up_paths())
+            ppo_status = self.get_ppo_status()
             return {
                 'status':            'healthy' if up_count > 0 else 'degraded',
                 'paths_up':          up_count,
                 'proactive_enabled': self.proactive is not None,
+                'ppo_enabled':       ppo_status.get('enabled', False),
+                'ppo_running':       ppo_status.get('running', False),
+                'ppo_dry_run':       ppo_status.get('dry_run', True),
                 'steering_mode':     self.steering_mode,
                 'timestamp':         time.time(),
             }, 200
@@ -842,6 +978,27 @@ class SDWANController:
             return self._api_proactive_telemetry(data)
         if key == ('POST', '/api/proactive/decide'):
             return self._api_proactive_decide(data)
+
+        # PPO Self-Healing endpoints
+        if key == ('GET', '/api/ppo/status'):
+            return self.get_ppo_status(), 200
+        if key == ('GET', '/api/ppo/decisions'):
+            limit = int(query.get('limit', 50))
+            return {'decisions': self.get_ppo_recent_decisions(limit), 'timestamp': time.time()}, 200
+        if key == ('POST', '/api/ppo/toggle'):
+            # Toggle PPO dry_run mode (for safety)
+            if not self.ppo_enabled or not self.ppo_inference:
+                return {'error': 'PPO not enabled or not running'}, 503
+            new_dry_run = not self.ppo_dry_run
+            self.ppo_dry_run = new_dry_run
+            self.ppo_inference.dry_run = new_dry_run
+            if self.ppo_inference._executor:
+                self.ppo_inference._executor.dry_run = new_dry_run
+            return {
+                'status': 'ok',
+                'dry_run': new_dry_run,
+                'message': f'PPO mode changed to {"DRY-RUN" if new_dry_run else "LIVE"}',
+            }, 200
 
         return {'error': f'Not found: {method} {path}'}, 404
 
@@ -874,6 +1031,10 @@ class SDWANController:
             ('GET', '/api/proactive/status'),
             ('POST', '/api/proactive/telemetry'),
             ('POST', '/api/proactive/decide'),
+            # PPO Self-Healing endpoints
+            ('GET', '/api/ppo/status'),
+            ('GET', '/api/ppo/decisions'),
+            ('POST', '/api/ppo/toggle'),
         ):
             app.add_url_rule(route, view_func=_flask_wrap(method, route), methods=[method])
 
@@ -985,12 +1146,24 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='SD-WAN Controller')
     parser.add_argument('--port', type=int, default=7070, help='REST API port')
     parser.add_argument('--probe-interval', type=float, default=3.0)
-    parser.add_argument('--control-interval', type=float, default=5.0)
+    parser.add_argument('--control-interval', type=float, default=10.0)
+    # PPO Self-Healing options
+    parser.add_argument('--enable-ppo', action='store_true', default=False, help='Enable PPO Self-Healing inference')
+    parser.add_argument('--ppo-model', type=str, default='data/models/ppo_sdn_base_model', help='PPO model path (no .zip)')
+    parser.add_argument('--ppo-scaler', type=str, default='data/models/scaler.joblib', help='PPO scaler path')
+    parser.add_argument('--ppo-dry-run', action='store_true', default=True, help='PPO dry-run mode (default: True)')
+    parser.add_argument('--no-ppo-dry-run', dest='ppo_dry_run', action='store_false', help='PPO live mode (calls Faucet API)')
+    parser.add_argument('--ppo-faucet-url', type=str, default='http://localhost:9302', help='Faucet REST API URL')
+    parser.add_argument('--ppo-interval', type=float, default=10.0, help='PPO inference interval (seconds)')
     args = parser.parse_args()
 
     print('SD-WAN Controller - Standalone Mode (no Mininet steerer)')
     print('Monitoring only - use REST API to view path states')
     print(f'API: http://localhost:{args.port}')
+    if args.enable_ppo:
+        print(f'PPO Self-Healing: ENABLED (dry_run={args.ppo_dry_run}, interval={args.ppo_interval}s)')
+        print(f'PPO Model: {args.ppo_model}.zip')
+        print(f'PPO Scaler: {args.ppo_scaler}')
     print('Ctrl+C to stop\n')
 
     controller = SDWANController(
@@ -998,6 +1171,12 @@ if __name__ == '__main__':
         probe_interval=args.probe_interval,
         control_interval=args.control_interval,
         api_port=args.port,
+        enable_ppo=args.enable_ppo,
+        ppo_model_path=args.ppo_model,
+        ppo_scaler_path=args.ppo_scaler,
+        ppo_dry_run=args.ppo_dry_run,
+        ppo_faucet_url=args.ppo_faucet_url,
+        ppo_interval_sec=args.ppo_interval,
     )
     controller.start()
 
@@ -1010,6 +1189,9 @@ if __name__ == '__main__':
                 print(f'  {name:6s}: {s["status"]:8s} | '
                       f'latency={s["latency_ms"]:6.1f}ms | '
                       f'loss={s["loss_pct"]:5.2f}%')
+            if args.enable_ppo:
+                ppo_status = controller.get_ppo_status()
+                print(f'PPO Status: running={ppo_status.get("running")}, dry_run={ppo_status.get("dry_run")}')
     except KeyboardInterrupt:
         print('\nStopping...')
         controller.stop()

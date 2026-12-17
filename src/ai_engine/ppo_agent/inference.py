@@ -257,7 +257,7 @@ class SDNInference:
     def setup_executor(self) -> None:
         """Khởi tạo ActionExecutor để thực thi hành động."""
         try:
-            from ai_engine.online.action_executor import ActionExecutor
+            from ai_engine.ppo_agent.action_executor import ActionExecutor
         except ImportError as e:
             raise ImportError(f"[SDNInference] Không import được ActionExecutor: {e}")
 
@@ -336,11 +336,12 @@ class SDNInference:
         )
 
         context = {
-            "target_dpid":  ctx.target_dpid,
-            "target_port":  ctx.target_port,
-            "error_cookie": ctx.error_cookie,
-            "fault_label":  fault_label,
-            "duration_sec": round(duration_sec, 2),
+            "target_dpid":        ctx.target_dpid,
+            "target_port":        ctx.target_port,
+            "error_cookie":       ctx.error_cookie,
+            "disconnected_dpids": list(getattr(ctx, "disconnected_dpids", []) or []),
+            "fault_label":        fault_label,
+            "duration_sec":       round(duration_sec, 2),
         }
 
         return raw_vec, fault_label, context

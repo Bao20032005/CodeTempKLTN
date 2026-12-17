@@ -181,6 +181,13 @@ class TelemetryCollector:
                             data["ferr"] = val
                             if val > 0 and not ctx.error_cookie:
                                 ctx.error_cookie = f"ERR_{int(val)}"
+                        elif "of_errors_total{" in name and val > 0:
+                            m_dp = re.search(r'dp_name="([^"]+)"', name)
+                            m_cookie = re.search(r'cookie="([^"]+)"', name)
+                            if m_dp and not ctx.target_dpid:
+                                ctx.target_dpid = m_dp.group(1)
+                            if m_cookie:
+                                ctx.error_cookie = m_cookie.group(1)
                         elif name == "of_datapath_disconnections_total":
                             data["fdisc"] = val
                         elif "of_port_status" in name and val == 0.0:

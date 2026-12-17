@@ -1,49 +1,51 @@
-# SESSION LOG — Đã Tìm Ra & Sửa Lỗi Định Tuyến Liên Chi Nhánh (2026-12-15)
+# SESSION LOG — KLTN Self-Healing SDN/SD-WAN
 
-**Trạng thái:** Đã xác minh nguyên nhân gốc rễ trên Mininet VM và áp dụng bản sửa vào mã nguồn; sẵn sàng đồng bộ lên Ubuntu VM để test lại toàn mạng.
+## Session 2026-12-18 (00:15 – 00:40 +07:00)
 
----
-
-## 1. Nguyên Nhân Gốc Rễ Đã Xác Định & Kiểm Chứng Trên Mininet
-
-1. **Lỗi chính làm mất hoàn toàn OSPF giữa 4 site (`vid 2-4094` tràn buffer `netlink-cmd` 32 KB của `zebra`):**
-   - Trong [nhatrang.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/topology/sites/nhatrang.py), [hcm.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/topology/sites/hcm.py) và [datacenter.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/topology/sites/datacenter.py), cấu hình Linux bridge `br0` đã nạp toàn bộ dải 4.093 VLAN (`vid 2-4094`) cho `br0` và toàn bộ các cổng LAN slave.
-   - Bản tin `RTM_GETLINK` trả về từ kernel vượt quá buffer đọc `32768` bytes bên trong FRR `zebra` (`netlink-cmd (NS 0) error: data remnant size 32768`), dẫn tới `RTM_GETADDR(22)` lỗi `Device or resource busy`.
-   - Kết quả: `zebra` trên `NT_DIST01/02`, `HCM_DIST01/02`, `DC_SP_GW` không đọc được bất kỳ địa chỉ IP nào (`show interface brief` trống cột `Addresses`), khiến `ospfd` thấy 0 interface và không gửi gói OSPF Hello nào. Riêng `BL_GW` không dùng `br0` nên vẫn chạy bình thường.
-   - **Đã kiểm chứng live trên Mininet CLI:** Khi xóa `vid 2-4094` trên `DC_SP_GW` chỉ giữ 6 VLAN thực tế (`310..360`) rồi khởi động lại `zebra` + `ospfd`, `DC_SP_GW` lập tức nhận đủ IP và lên trạng thái `Full` với `BL_GW` trên cả 3 đường WAN (`MPLS`, `FIVEG`, `INET`).
-   - Lý do `BL_ACC01 ping HCM_IT01` trong phiên test tạm vẫn `Destination Net Unreachable` là vì mới gỡ `vid 2-4094` thử nghiệm trên `DC_SP_GW`, chưa gỡ trên `HCM_DIST01/02` và `NT_DIST01/02`.
-
-2. **Lỗi tiềm ẩn đi kèm cho chiều `Chi nhánh ↔ DC` (`rp_filter` với định tuyến bất đối xứng):**
-   - Khi `SDWANController` chạy chế độ PBR, lưu lượng Best-Effort đi `DC` (`10.100.0.0/16`, `dscp=0`) bị đẩy qua `INET` (`table 103`, `172.16.20.4`), trong khi chiều về từ `DC_SP_GW` dùng bảng `main` của OSPF. Nếu `rp_filter=1` trên gateway, gói bất đối xứng sẽ bị kernel drop.
+### 1. Mục tiêu phiên làm việc
+- Lập kế hoạch và triển khai bộ kiểm thử chạy **song song PPO (Reactive SDN)** và **Pure-LSTM (Proactive SD-WAN)** trên **Mininet Live Topology Phase 14**, mô phỏng kịch bản thực tế: *hệ thống đang truyền tải lưu lượng thật bình thường → đột nhiên phát sinh sự cố hạ tầng → tự phát hiện, định vị và tự phục hồi (self-healing)*.
+- Ghi nhận thay đổi vào [log6.md](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/log6.md) và lưu nhật ký phiên tại [SESSION_LOG.md](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/SESSION_LOG.md).
 
 ---
 
-## 2. Các File Đã Sửa Trong Workspace
-
-| File | Thay đổi |
-| :--- | :--- |
-| [topology/sites/nhatrang.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/topology/sites/nhatrang.py#L221-L231) | Thay `vid 2-4094` trên `br0` và các cổng LAN bằng đúng danh sách VLAN thực tế của Nha Trang (`nt_vlans.keys()`). |
-| [topology/sites/hcm.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/topology/sites/hcm.py#L218-L228) | Thay `vid 2-4094` trên `br0` và các cổng LAN bằng đúng danh sách VLAN thực tế của HCM (`hcm_vlans.keys()`). |
-| [topology/sites/datacenter.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/topology/sites/datacenter.py#L202-L212) | Thay `vid 2-4094` trên `br0` và các cổng LAN bằng đúng danh sách VLAN thực tế của DC (`dc_vlan['vlans'].keys()`). |
-| [topology/wan/wan_topo.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/topology/wan/wan_topo.py#L200-L206) | Bổ sung `sysctl -w net.ipv4.conf.all.rp_filter=0`, `default.rp_filter=0` và `<gw_intf>.rp_filter=0` trên các Gateway khi cấu hình IP WAN. |
+### 2. Các quyết định kiến trúc đã thống nhất với người dùng
+1. **Không sử dụng hướng `/online` (train online):** Chức năng thực thi hành động suy luận của PPO là thuần inference + 2-tier localization, đặt tại `ai_engine/ppo_agent/action_executor.py` thay cho module `ai_engine/online/action_executor` đã bị bỏ.
+2. **Chạy song song trên Phase 14:** `SDWANController` (Pure-LSTM + 3 nguyên tắc + DSCP PBR cho 3 đường WAN `MPLS`, `FIVEG`, `INET`) và `SDNInference` (PPO Agent + `ActionExecutor` cho switch/port/flow OVS) chạy đồng thời trên cùng topology.
+3. **Lưu lượng & tiêm lỗi thực tế:** Sử dụng traffic nền thật (`iperf3` VoIP DSCP 46 + Elastic TCP + `ping` probe) và tiêm lỗi trực tiếp vào hạ tầng (`tc netem`, `ip link set down`, `ovs-ofctl -O OpenFlow13 add-flow`, datapath disconnect flags), không dùng API giả lập để kích hoạt LSTM.
+4. **Định vị 2 tầng (2-Tier Localization):**
+   - **Tầng Macro (PPO):** Vector trạng thái 8D `s_t` → hành động `a_t ∈ {0, 1, 2, 3}`.
+   - **Tầng Micro (`ContextMetadataParser` + `ActionExecutor`):** Trích xuất `target_dpid`, `target_port`, `error_cookie`, `disconnected_dpids` từ telemetry `:9303`/OVS/`/sys/class/net` để sửa đúng thiết bị/cổng/flow mà không dựa vào `fault_log`.
 
 ---
 
-## 3. Việc Cần Chạy Trên Ubuntu VM Sau Khi Đồng Bộ Code
+### 3. Công việc đã hoàn thành
 
-1. Chạy lại toàn bộ topology:
+| Bước | Nội dung | Kết quả |
+|---|---|---|
+| **Lập kế hoạch** | Phân tích codebase, xác nhận yêu cầu và xuất artifact kế hoạch | Đã duyệt [live_ppo_lstm_test_plan.md](file:///C:/Users/theba/.gemini/antigravity/brain/6de44af9-5edf-4ee2-b7b3-75f73e8d37b7/live_ppo_lstm_test_plan.md) |
+| **1. ActionExecutor & Inference** | Tạo [ai_engine/ppo_agent/action_executor.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/ai_engine/ppo_agent/action_executor.py) và cập nhật [ai_engine/ppo_agent/inference.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/ai_engine/ppo_agent/inference.py) | ✅ Xong |
+| **2. Telemetry Context Labels** | Cập nhật [controller/sdn/telemetry_exporter.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/controller/sdn/telemetry_exporter.py), [ai_engine/telemetry/collector.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/ai_engine/telemetry/collector.py), [ai_engine/telemetry/context_metadata_parser.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/ai_engine/telemetry/context_metadata_parser.py) | ✅ Xong |
+| **3. Live E2E Suite & Runner** | Tạo [tests/live_test_e2e_self_healing.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/tests/live_test_e2e_self_healing.py) (Stages `S0`–`S7`) và nâng cấp [tests/run_live_test.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/tests/run_live_test.py) (`--mode e2e \| lstm`) | ✅ Xong |
+| **4. Unit Tests & Verification** | Tạo [tests/test_ppo_action_executor_and_context.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/tests/test_ppo_action_executor_and_context.py); chạy `fast_check.py --dry-run` và `pytest` | ✅ `82/82 PASSED`, `125` `.py` / `7/7` YAML OK |
+| **5. Tài liệu hóa** | Ghi nhật ký thay đổi và nhật ký phiên | Đã tạo [log6.md](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/log6.md) và cập nhật [SESSION_LOG.md](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/SESSION_LOG.md) |
+
+---
+
+### 4. Kiểm chứng đã chạy trong phiên
+- `tests/fast_check.py --dry-run`: **PASS** (`125` file `.py` với `0` lỗi cú pháp, `7/7` file YAML hợp lệ).
+- `pytest tests/test_ppo_action_executor_and_context.py tests/test_telemetry.py tests/test_sdwan_proactive_integration.py ai_engine/proactive/tests/ -v -p no:capture`: **82/82 PASSED** (`17.45s`).
+- `tests/live_test_e2e_self_healing.py --help` & `tests/run_live_test.py --help`: exit code `0`.
+
+---
+
+### 5. Việc cần làm ở phiên tiếp theo (trên Ubuntu VM)
+1. Đồng bộ mã nguồn sang máy ảo Ubuntu có Mininet + OVS + FRR + `iperf3`.
+2. Chạy kiểm tra an toàn với PPO `--dry-run`:
    ```bash
-   sudo python3 topology/enterprise_topo.py --phase 14
+   sudo -E .venv/bin/python3 tests/run_live_test.py --mode e2e --dry-run --warmup 130
    ```
-2. Trong Mininet CLI, xác nhận OSPF `Full` trên cả 4 site và ping liên chi nhánh:
+3. Chạy kiểm thử tự phục hồi thực tế `--live`:
    ```bash
-   BL_GW vtysh --vty_socket /tmp/frr_BL_GW -c "show ip ospf neighbor"
-   HCM_DIST01 vtysh --vty_socket /tmp/frr_HCM_DIST01 -c "show ip ospf neighbor"
-   NT_DIST01 vtysh --vty_socket /tmp/frr_NT_DIST01 -c "show ip ospf neighbor"
-
-   BL_ADM01 ping -c 2 HCM_IT01
-   BL_ADM01 ping -c 2 NT_ADM01
-   BL_ADM01 ping -c 2 DC_WEB01
-   NT_ADM01 ping -c 2 DC_APP01
+   sudo -E .venv/bin/python3 tests/run_live_test.py --mode e2e --live --warmup 130
    ```
-3. *(Lưu ý nếu gặp lỗi phụ ở SD-WAN control loop)*: Nếu vẫn thấy log `[sdwan] ERROR: Control loop error:` khi chạy, kiểm tra thêm bug đặt tên interface `bl_mpl_g` trong `PassiveMultiMetricScraper.interface_name()` tại [controller/sdwan/probes/wan_prober.py](file:///d:/DaiHoc/Nam4/KhoaLuanTotNghiep/src/CodeTempKLTN/src/controller/sdwan/probes/wan_prober.py#L552-L562) và exception trong `_run_control_step()`.
+4. Đối chiếu kết quả từ `data/logs/e2e_self_healing_report.json`, `data/logs/e2e_ppo_decisions.jsonl`, và `data/logs/lstm_live_predictions.jsonl` (kiểm tra MTTD, MTTR, steady-state `NO_OP` rate, và VoIP RTT/loss).

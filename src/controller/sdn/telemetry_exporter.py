@@ -42,11 +42,11 @@ NODE_PORT = 9100
 SDWAN_PORT = 7070
 
 SWITCHES_DEFAULT = [
-    "BL_CORE", "BL_DIST01", "BL_ACC01", "BL_SW",
+    "BL_SW",
     "NT_CORE", "NT_DIST01", "NT_DIST02", "NT_ACC01", "NT_ACC02",
     "HCM_CORE", "HCM_DIST01", "HCM_DIST02", "HCM_ACC01", "HCM_ACC02",
-    "DC_CORE", "DC_DIST01", "DC_ACC01", "DC_ACC02",
-    "WAN_MPLS", "WAN_INET", "WAN_LTE",
+    "DC_SP_GW", "DC_LEAF01", "DC_LEAF02",
+    "WAN_MPLS", "WAN_FIVEG", "WAN_INET",
 ]
 
 
@@ -60,6 +60,49 @@ class TelemetryDataProvider:
         self.err_counter = 0
         self.disc_counter = 0
         self.prev_active_switches = None
+        self.last_flow_errors: List[Tuple[str, str, int]] = []
+        self._last_flow_scan_ts: float = 0.0
+
+    def _scan_ovs_flow_errors(self, switches: List[str]) -> List[Tuple[str, str, int]]:
+        """Quét bảng luồng OpenFlow13 trên các OVS switch để phát hiện flow lỗi/xung đột."""
+        now = time.time()
+        if (now - self._last_flow_scan_ts) < 1.0:
+            return self.last_flow_errors
+        self._last_flow_scan_ts = now
+
+        detected: List[Tuple[str, str, int]] = []
+        for sw in switches:
+            try:
+                res = subprocess.run(
+                    ["ovs-ofctl", "-O", "OpenFlow13", "dump-flows", sw],
+                    capture_output=True,
+                    text=True,
+                    timeout=1.5,
+                )
+                if res.returncode != 0 or not res.stdout:
+                    continue
+                for line in res.stdout.splitlines():
+                    line_s = line.strip()
+                    if not line_s or "NXST_FLOW" in line_s or "OFPST_FLOW" in line_s:
+                        continue
+                    is_bad = (
+                        ("priority=65535" in line_s and "actions=drop" in line_s)
+                        or ("output:99999" in line_s)
+                        or ("0xdeadbeef" in line_s.lower())
+                    )
+                    if not is_bad:
+                        continue
+                    cookie_val = "0xdeadbeef"
+                    if "cookie=" in line_s:
+                        c_part = line_s.split("cookie=", 1)[1].split(",", 1)[0].strip()
+                        if c_part and c_part != "0x0":
+                            cookie_val = c_part
+                    detected.append((sw, cookie_val, 15))
+            except Exception:
+                continue
+
+        self.last_flow_errors = detected
+        return detected
 
     def get_system_metrics(self) -> Tuple[float, int, int]:
         """Tính toán CPU seconds và Memory bytes của hệ thống / tiến trình."""
@@ -237,13 +280,26 @@ class TelemetryDataProvider:
 
         total_ports_down += extra_pdown
 
+        # Quét lỗi OpenFlow thực tế trên bảng luồng OVS
+        ovs_flow_errors = self._scan_ovs_flow_errors(sorted(switches_found)) if switches_found else []
+        ovs_flow_err_count = sum(w for _, _, w in ovs_flow_errors)
+
         # 3. Tổng hợp trạng thái
         if switches_found:
             active_switches = float(len(switches_found))
             for sw in sorted(switches_found):
-                dp_details.append((sw, 1))
+                sw_up = 1
+                flags_file = os.path.join(net_dir, sw, "flags")
+                if os.path.exists(flags_file):
+                    try:
+                        with open(flags_file, "r") as ff_sw:
+                            if (int(ff_sw.read().strip(), 16) & 1) == 0:
+                                sw_up = 0
+                    except Exception:
+                        pass
+                dp_details.append((sw, sw_up))
             self.msg_sent_counter = (real_tx_packets + fsent_boost) if real_tx_packets > 0 else (self.msg_sent_counter + 2 + fsent_boost)
-            self.err_counter = real_tx_errors + injected_errors
+            self.err_counter = real_tx_errors + injected_errors + ovs_flow_err_count
 
             # Tự động phát hiện Datapath Disconnection khi số switch bị giảm
             if hasattr(self, "prev_active_switches") and self.prev_active_switches is not None:
@@ -251,21 +307,36 @@ class TelemetryDataProvider:
                     self.disc_counter += int(self.prev_active_switches - active_switches)
             self.prev_active_switches = active_switches
         else:
-            # Nếu Mininet chưa khởi động, dùng danh sách switch mặc định từ cấu hình 21 switch
+            # Nếu Mininet chưa khởi động, dùng danh sách switch mặc định
             active_switches = float(len(self.switches))
             for sw in self.switches:
                 dp_details.append((sw, 1))
                 port_details.append((sw, 1, 1))
                 port_details.append((sw, 2, 1))
             self.msg_sent_counter += (2 + fsent_boost)
-            self.err_counter = real_tx_errors + injected_errors
+            self.err_counter = real_tx_errors + injected_errors + ovs_flow_err_count
 
         # Sụt giảm active datapath (fconn) khi có disconnection / controller reload
         if injected_disc > 0:
             active_switches = max(0.0, active_switches - injected_disc)
             self.disc_counter = getattr(self, "disc_counter_base", 0) + injected_disc
+            # Đánh dấu các switch bị cô lập trong faucet_dp_status để Micro localization định vị
+            remaining_disc = int(injected_disc)
+            updated_dp_details: List[Tuple[str, int]] = []
+            for sw, st in dp_details:
+                if st == 1 and remaining_disc > 0:
+                    updated_dp_details.append((sw, 0))
+                    remaining_disc -= 1
+                else:
+                    updated_dp_details.append((sw, st))
+            dp_details = updated_dp_details
         else:
-            self.disc_counter = getattr(self, "disc_counter_base", 0)
+            down_bridges = sum(1 for _, st in dp_details if st == 0)
+            if down_bridges > 0:
+                active_switches = max(0.0, active_switches - down_bridges)
+                self.disc_counter = getattr(self, "disc_counter_base", 0) + down_bridges
+            else:
+                self.disc_counter = getattr(self, "disc_counter_base", 0)
 
         return active_switches, total_ports_down, port_details, dp_details
 
@@ -337,6 +408,9 @@ class GaugeMetricsHandler(http.server.BaseHTTPRequestHandler):
             lines.append("# TYPE faucet_dp_status gauge")
             for sw, st in dp_details:
                 lines.append(f'faucet_dp_status{{dp_name="{sw}"}} {st}')
+
+            for sw, cookie_val, err_w in data_provider.last_flow_errors:
+                lines.append(f'of_errors_total{{dp_name="{sw}",cookie="{cookie_val}"}} {err_w}')
 
             payload = "\n".join(lines).encode("utf-8") + b"\n"
             self.send_response(200)
