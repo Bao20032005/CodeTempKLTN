@@ -200,6 +200,27 @@ class TestContextParsingAndInferenceWiring(unittest.TestCase):
         self.assertIsNotNone(inf._executor)
         self.assertTrue(inf._executor.dry_run)
 
+    def test_inference_compat_load_model_and_scaler_fallback(self):
+        import numpy as np
+        from stable_baselines3 import PPO
+
+        inf_orig = SDNInference(dry_run=True)
+        inf_orig.load_model()
+        inf_orig.load_scaler()
+
+        inf_compat = SDNInference(dry_run=True)
+        with patch.object(PPO, "load", side_effect=ModuleNotFoundError("No module named 'numpy._core'")):
+            inf_compat.load_model()
+
+        with patch("joblib.load", side_effect=ModuleNotFoundError("No module named 'numpy._core'")):
+            inf_compat.load_scaler()
+
+        sample = np.array([8.2, 66e6, 79e6, 1100.0, 0.0, 21.0, 0.0, 1.0], dtype=np.float32)
+        s1 = inf_orig.preprocess(sample)
+        s2 = inf_compat.preprocess(sample)
+        self.assertTrue(np.allclose(s1, s2))
+        self.assertEqual(inf_orig.predict(s1), inf_compat.predict(s2))
+
     def test_telemetry_data_provider_has_no_wan_lte(self):
         provider = TelemetryDataProvider()
         self.assertNotIn("WAN_LTE", provider.switches)

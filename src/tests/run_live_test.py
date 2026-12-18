@@ -16,6 +16,7 @@ Requires: sudo, Mininet, OVS, FRR, iperf3, venv with numpy/torch/sklearn
 """
 
 import argparse
+import re
 import sys
 import os
 import time
@@ -154,6 +155,7 @@ class LiveTestRunner:
         self.warmup_sec = warmup_sec
         self.phase = 14 if mode == "e2e" else 10
         self.topo_proc = None
+        self._topo_drain_thread = None
         self.running = False
         self.results: List[TestResult] = []
         self.start_time = None
@@ -164,50 +166,64 @@ class LiveTestRunner:
         print_section("Aggressive Cleanup", Icons.CLEAN)
 
         cleanup_tasks = [
-            ("mn -c", ["sudo", "mn", "-c"]),
-            ("pkill mininet", ["sudo", "pkill", "-9", "-f", "mininet"]),
-            ("pkill ovs-vswitchd", ["sudo", "pkill", "-9", "-f", "ovs-vswitchd"]),
-            ("pkill ovsdb-server", ["sudo", "pkill", "-9", "-f", "ovsdb-server"]),
-            ("pkill ryu-manager", ["sudo", "pkill", "-9", "-f", "ryu-manager"]),
-            ("pkill faucet", ["sudo", "pkill", "-9", "-f", "faucet"]),
-            ("pkill telemetry_exporter", ["sudo", "pkill", "-9", "-f", "telemetry_exporter"]),
-            ("pkill sdwan_controller", ["sudo", "pkill", "-9", "-f", "sdwan_controller"]),
+            ("mn -c", ["mn", "-c"]),
+            ("pkill mininet", ["pkill", "-9", "-f", "mininet"]),
+            ("pkill ovs-vswitchd", ["pkill", "-9", "-f", "ovs-vswitchd"]),
+            ("pkill ovsdb-server", ["pkill", "-9", "-f", "ovsdb-server"]),
+            ("pkill ryu-manager", ["pkill", "-9", "-f", "ryu-manager"]),
+            ("pkill faucet", ["pkill", "-9", "-f", "faucet"]),
+            ("pkill telemetry_exporter", ["pkill", "-9", "-f", "telemetry_exporter"]),
+            ("pkill sdwan_controller", ["pkill", "-9", "-f", "sdwan_controller"]),
         ]
 
         for name, cmd in cleanup_tasks:
             try:
-                subprocess.run(cmd, capture_output=True, timeout=10)
+                subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
                 print_ok(f"{name}")
-            except:
+            except Exception:
                 print_dim(f"{name} (skipped)")
 
         # Clean OVS bridges
         for br in ["br0", "WAN_MPLS", "WAN_FIVEG", "WAN_INET", "WAN_VPN", "WAN_LTE"]:
-            subprocess.run(["sudo", "ovs-vsctl", "--if-exists", "del-br", br], capture_output=True)
+            subprocess.run(["ovs-vsctl", "--if-exists", "del-br", br], stdin=subprocess.DEVNULL, capture_output=True)
         print_ok("OVS bridges cleaned")
 
         # Delete stale veth interfaces
-        result = subprocess.run(["sudo", "ip", "-o", "link", "show", "type", "veth"],
-                                capture_output=True, text=True)
+        result = subprocess.run(["ip", "-o", "link", "show", "type", "veth"],
+                                stdin=subprocess.DEVNULL, capture_output=True, text=True)
         deleted = 0
         for line in result.stdout.split('\n'):
             if any(x in line for x in ['veth', 'blgw', 'ntd1', 'hcmd', 'dcgw']):
                 parts = line.split(':')
                 if len(parts) >= 2:
                     iface = parts[1].strip().split('@')[0]
-                    subprocess.run(["sudo", "ip", "link", "del", iface], capture_output=True)
+                    subprocess.run(["ip", "link", "del", iface], stdin=subprocess.DEVNULL, capture_output=True)
                     deleted += 1
         print_ok(f"Stale veth interfaces removed: {deleted}")
 
         subprocess.run(
             [
-                "sudo", "rm", "-f",
+                "rm", "-f",
                 "/tmp/sdn_flow_errors", "/tmp/sdn_cpu_boost", "/tmp/sdn_fsent_boost",
                 "/tmp/sdn_disconnections", "/tmp/sdn_controller_reset", "/tmp/sdn_extra_ports_down",
             ],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
         )
         time.sleep(2)
+
+    def _drain_topo_stdout(self):
+        """Đọc liên tục stdout của topo_proc để tránh đầy pipe 64KB làm treo SDWANController/Flask."""
+        log_path = Path("data/logs/topo_daemon.log")
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with open(log_path, "w", encoding="utf-8") as lf:
+                if self.topo_proc and self.topo_proc.stdout:
+                    for line in self.topo_proc.stdout:
+                        lf.write(line)
+                        lf.flush()
+        except Exception:
+            pass
 
     def start_topology(self, phase: int = 14):
         """Start Mininet + SDWAN Controller (+ Phase 14 SDN Exporters) together."""
@@ -215,14 +231,16 @@ class LiveTestRunner:
 
         self.aggressive_cleanup()
 
-        print_info(f"Launching enterprise_topo.py --phase={phase} --daemon")
+        print_info(f"Launching enterprise_topo.py --phase={phase} --no-cli --daemon")
         self.topo_proc = subprocess.Popen(
-            ["sudo", "-E", PYTHON, "topology/enterprise_topo.py",
-             f"--phase={phase}", "--daemon"],
+            [PYTHON, "-u", "topology/enterprise_topo.py",
+             f"--phase={phase}", "--no-cli", "--daemon"],
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
-            bufsize=1
+            bufsize=1,
+            start_new_session=True,
         )
 
         # Wait for controller + (optional) Phase 14 SDN Exporters
@@ -263,11 +281,21 @@ class LiveTestRunner:
                 self.topo_proc.terminate()
             raise RuntimeError("Controller startup failed")
 
+        # Giữ drain stdout nền để pipe của enterprise_topo.py không bị đầy 64KB
+        self._topo_drain_thread = threading.Thread(
+            target=self._drain_topo_stdout,
+            name="topo-stdout-drain",
+            daemon=True,
+        )
+        self._topo_drain_thread.start()
+        self._restore_tty()
+
         # Wait for OSPF convergence
         print_section("OSPF Convergence", Icons.TIMER)
         for i in range(30, 0, -5):
             print_progress_bar(30 - i, 30, f"Waiting {i}s ")
             time.sleep(5)
+        print_progress_bar(30, 30, "Waiting 0s ")
         print_ok("OSPF convergence complete")
 
         # Verify controller API & Phase 14 exporters
@@ -301,47 +329,97 @@ class LiveTestRunner:
         import requests
         print_section("API Health Check", Icons.NETWORK)
         start = time.time()
+        last_err = None
         while time.time() - start < timeout:
+            if self.topo_proc and self.topo_proc.poll() is not None:
+                raise RuntimeError(
+                    f"Topology daemon exited prematurely (rc={self.topo_proc.returncode}). "
+                    f"Check data/logs/topo_daemon.log"
+                )
             try:
                 r = requests.get("http://localhost:7070/api/health", timeout=2)
                 if r.status_code == 200:
                     health = r.json()
                     print_ok(f"API healthy: {health.get('paths_up')} paths up, proactive={health.get('proactive_enabled')}")
                     return True
-            except:
-                pass
+                last_err = f"HTTP {r.status_code}: {r.text[:120]}"
+            except Exception as e:
+                last_err = str(e)
             time.sleep(1)
-        raise RuntimeError("Controller API not ready")
+        raise RuntimeError(f"Controller API not ready ({last_err})")
+
+    @staticmethod
+    def _restore_tty():
+        """Khôi phục chế độ xuống dòng bình thường cho TTY nếu Mininet/subshell làm lệch."""
+        if sys.platform != "win32" and Path("/dev/tty").exists():
+            subprocess.run(
+                ["stty", "-F", "/dev/tty", "opost", "onlcr", "echo"],
+                stdin=subprocess.DEVNULL,
+                check=False,
+                stderr=subprocess.DEVNULL,
+            )
 
     def run_tests(self):
-        """Run comprehensive test suite"""
+        """Run comprehensive test suite with live streaming output."""
+        self._restore_tty()
         if self.mode == "e2e":
             print_banner("RUNNING LIVE E2E SELF-HEALING TESTS (PPO + LSTM)", Colors.MAGENTA)
             cmd = [
-                "sudo", "-E", PYTHON, "tests/live_test_e2e_self_healing.py",
+                PYTHON, "-u", "tests/live_test_e2e_self_healing.py",
                 "--dry-run" if self.dry_run else "--live",
                 "--warmup", str(self.warmup_sec),
             ]
             timeout_sec = max(600, int(self.warmup_sec) + 750)
         else:
             print_banner("RUNNING LIVE LSTM TESTS", Colors.MAGENTA)
-            cmd = ["sudo", "-E", PYTHON, "tests/live_test_lstm.py"]
+            cmd = [PYTHON, "-u", "tests/live_test_lstm.py"]
             timeout_sec = 300
 
-        result = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
-            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             text=True,
-            timeout=timeout_sec
+            bufsize=1,
+            start_new_session=True,
         )
 
+        output_lines: List[str] = []
+        timed_out = False
+
+        def _kill_on_timeout():
+            nonlocal timed_out
+            timed_out = True
+            print_fail(f"Test suite timed out after {timeout_sec}s — terminating...")
+            try:
+                proc.terminate()
+                time.sleep(2)
+                if proc.poll() is None:
+                    proc.kill()
+            except Exception:
+                pass
+
+        timer = threading.Timer(timeout_sec, _kill_on_timeout)
+        timer.daemon = True
+        timer.start()
+
+        try:
+            if proc.stdout:
+                for line in proc.stdout:
+                    output_lines.append(line)
+                    print(line, end="", flush=True)
+        finally:
+            timer.cancel()
+
+        returncode = proc.wait()
+        self._restore_tty()
+        full_output = "".join(output_lines)
+
         # Parse test output for results
-        self._parse_test_output(result.stdout)
+        self._parse_test_output(full_output)
 
-        # Print formatted output
-        self._print_formatted_output(result.stdout, result.stderr)
-
-        return result.returncode == 0
+        return (returncode == 0) and (not timed_out)
 
     def _parse_test_output(self, output: str):
         """Parse test output to extract results"""
@@ -352,19 +430,14 @@ class LiveTestRunner:
                 in_summary = True
                 continue
             if in_summary and 'Overall:' in line:
-                # Extract pass/fail counts
-                parts = line.split()
-                if len(parts) >= 3:
-                    pass_fail = parts[2]  # e.g., "8/8"
-                    try:
-                        passed, total = map(int, pass_fail.split('/'))
-                        self.results.append(TestResult(
-                            name="OVERALL",
-                            passed=(passed == total),
-                            details=f"{passed}/{total} tests passed",
-                        ))
-                    except:
-                        pass
+                m = re.search(r'Overall:\s*(\d+)/(\d+)', line)
+                if m:
+                    passed, total = int(m.group(1)), int(m.group(2))
+                    self.results.append(TestResult(
+                        name="OVERALL",
+                        passed=(passed == total),
+                        details=f"{passed}/{total} tests passed",
+                    ))
                 break
             if in_summary and ('PASS' in line or 'FAIL' in line):
                 # Extract test name
@@ -399,7 +472,7 @@ class LiveTestRunner:
 
         if stderr:
             print(f"\n  {Colors.RED}STDERR:{Colors.RESET}")
-            for line in stderr.split('\n')[:10]:
+            for line in stderr.split('\n')[-30:]:
                 if line.strip():
                     print(f"  {Colors.RED}{line}{Colors.RESET}")
 
@@ -416,6 +489,7 @@ class LiveTestRunner:
                 self.topo_proc.kill()
                 print_warn("Topology process killed")
         self.aggressive_cleanup()
+        self._restore_tty()
         print_ok("Cleanup complete")
 
     def get_summary(self) -> Dict[str, Any]:

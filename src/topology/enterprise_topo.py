@@ -362,10 +362,7 @@ def main():
             topo.net.stop()
             sys.exit(0 if loss == 0.0 else 1)
 
-        if not args.no_cli:
-            info('\n[CLI] Mở Mininet CLI. Gõ "exit" để thoát.\n')
-            CLI(topo.net)
-        elif args.daemon:
+        if args.daemon:
             info('\n[DAEMON] Network running. Press Ctrl+C to stop.\n')
             # Keep running until interrupted
             try:
@@ -373,6 +370,9 @@ def main():
                     time.sleep(1)
             except KeyboardInterrupt:
                 info('\n[DAEMON] Interrupted by user\n')
+        elif not args.no_cli:
+            info('\n[CLI] Mở Mininet CLI. Gõ "exit" để thoát.\n')
+            CLI(topo.net)
 
     except KeyboardInterrupt:
         info('\n[NET] Interrupted by user\n')

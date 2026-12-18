@@ -46,6 +46,13 @@ SRC_ROOT = Path(__file__).resolve().parents[1]
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+        sys.stderr.reconfigure(line_buffering=True)
+    except Exception:
+        pass
+
 from ai_engine.ppo_agent.inference import ACTION_NAMES, SDNInference
 
 API_BASE = "http://localhost:7070"
@@ -251,11 +258,12 @@ class BackgroundTrafficManager:
         self.setup_dscp_pbr_marking()
 
         # 1. Start iperf3 servers trên DC_WEB01 (VoIP/Elastic) và DC_WEB02 (Burst)
+        # Chuyển hướng >/dev/null 2>&1 để daemon không giữ pipe stdout/stderr làm subprocess.run bị timeout
         self.mn.run_in_node("DC_WEB01", "pkill -9 iperf3 2>/dev/null || true")
-        self.mn.run_in_node("DC_WEB01", "iperf3 -s -p 5060 -D && iperf3 -s -p 5201 -D")
+        self.mn.run_in_node("DC_WEB01", "iperf3 -s -p 5060 -D >/dev/null 2>&1 && iperf3 -s -p 5201 -D >/dev/null 2>&1")
         if self.mn.find_node_pid("DC_WEB02") is not None:
             self.mn.run_in_node("DC_WEB02", "pkill -9 iperf3 2>/dev/null || true")
-            self.mn.run_in_node("DC_WEB02", "iperf3 -s -p 5202 -D")
+            self.mn.run_in_node("DC_WEB02", "iperf3 -s -p 5202 -D >/dev/null 2>&1")
 
         # 2. Steady VoIP stream (DSCP 46 / TOS 0xb8, 2 Mbps) từ BL_ADM01 -> DC_WEB01
         voip_proc = self.mn.popen_in_node(
@@ -278,7 +286,7 @@ class BackgroundTrafficManager:
         self._stop_event.clear()
         self._probe_proc = self.mn.popen_in_node(
             "BL_ADM01",
-            f"ping -i 1 -O -Q 0xb8 {DC_WEB01_IP}",
+            f"stdbuf -oL ping -i 1 -O -Q 0xb8 {DC_WEB01_IP}",
         )
         if self._probe_proc:
             self._probe_thread = threading.Thread(

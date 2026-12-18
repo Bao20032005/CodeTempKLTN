@@ -156,7 +156,14 @@ class SDNInference:
     # -----------------------------------------------------------------------
 
     def load_model(self) -> None:
-        """Tải PPO model (weights only, không gắn env → chỉ inference)."""
+        """Tải PPO model (weights only, có fallback tương thích đa phiên bản Python/NumPy/SB3)."""
+        model_zip = Path(str(self.model_path) + ".zip")
+        if not model_zip.exists():
+            raise FileNotFoundError(
+                f"[SDNInference] Model không tồn tại: {model_zip}\n"
+                "  → Chạy train trước: python -m ai_engine.ppo_agent.train"
+            )
+
         try:
             from stable_baselines3 import PPO
         except ImportError:
@@ -165,21 +172,76 @@ class SDNInference:
                 "  pip install stable-baselines3[extra]"
             )
 
-        model_zip = Path(str(self.model_path) + ".zip")
-        if not model_zip.exists():
-            raise FileNotFoundError(
-                f"[SDNInference] Model không tồn tại: {model_zip}\n"
-                "  → Chạy train trước: python -m ai_engine.ppo_agent.train"
+        try:
+            # Load chuẩn SB3 (khi cùng thế hệ Python/NumPy/SB3)
+            self._model = PPO.load(str(self.model_path), device="cpu")
+            logger.info("[SDNInference] ✅ Model đã tải: %s.zip", self.model_path)
+            return
+        except Exception as exc:
+            logger.warning(
+                "[SDNInference] PPO.load() trực tiếp lỗi (%s: %s) — chuyển sang nạp weights tương thích từ policy.pth",
+                type(exc).__name__,
+                exc,
             )
 
-        # Load weights only — không cần env, chỉ dùng predict()
-        self._model = PPO.load(str(self.model_path), device="cpu")
-        logger.info("[SDNInference] ✅ Model đã tải: %s.zip", self.model_path)
+        self._model = self._load_model_compat_from_zip(model_zip, PPO)
+        logger.info("[SDNInference] ✅ Model đã tải qua chế độ tương thích: %s", model_zip)
+
+    @staticmethod
+    def _load_model_compat_from_zip(model_zip: Path, ppo_cls: Any) -> Any:
+        """Nạp trực tiếp trọng số policy.pth trong .zip để tránh lệch cloudpickle/NumPy giữa các bản Python."""
+        import io
+        import zipfile
+        import gymnasium as gym
+        import torch
+
+        with zipfile.ZipFile(model_zip, "r") as zf:
+            if "policy.pth" not in zf.namelist():
+                raise RuntimeError(f"Không tìm thấy policy.pth trong {model_zip}")
+            raw_pth = zf.read("policy.pth")
+
+        try:
+            state_dict = torch.load(io.BytesIO(raw_pth), map_location="cpu", weights_only=True)
+        except TypeError:
+            # PyTorch cũ (<1.13) không có tham số weights_only
+            state_dict = torch.load(io.BytesIO(raw_pth), map_location="cpu")
+
+        in_dim = int(state_dict["mlp_extractor.policy_net.0.weight"].shape[1])
+        n_actions = int(state_dict["action_net.weight"].shape[0])
+        net_arch: list[int] = []
+        idx = 0
+        while f"mlp_extractor.policy_net.{idx}.weight" in state_dict:
+            net_arch.append(int(state_dict[f"mlp_extractor.policy_net.{idx}.weight"].shape[0]))
+            idx += 2
+
+        class _CompatEnv(gym.Env):
+            def __init__(self):
+                self.observation_space = gym.spaces.Box(
+                    low=0.0, high=1.0, shape=(in_dim,), dtype=np.float32
+                )
+                self.action_space = gym.spaces.Discrete(n_actions)
+
+            def reset(self, seed=None, options=None):
+                return np.zeros(in_dim, dtype=np.float32), {}
+
+            def step(self, action):
+                return np.zeros(in_dim, dtype=np.float32), 0.0, True, False, {}
+
+        compat_model = ppo_cls(
+            "MlpPolicy",
+            _CompatEnv(),
+            policy_kwargs={"net_arch": net_arch or [64, 64]},
+            device="cpu",
+            verbose=0,
+        )
+        compat_model.policy.load_state_dict(state_dict)
+        compat_model.policy.eval()
+        return compat_model
 
     def load_scaler(self) -> None:
         """
         Tải MinMaxScaler từ .joblib.
-        Nếu chưa có .joblib → tự fit từ CSV gốc và lưu lại.
+        Nếu lệch phiên bản sklearn/numpy -> dùng scaler_params.json hoặc tự fit từ CSV gốc.
         """
         try:
             import joblib
@@ -187,14 +249,38 @@ class SDNInference:
             raise ImportError("Cần cài joblib: pip install joblib")
 
         if self.scaler_path.exists():
-            self._scaler = joblib.load(str(self.scaler_path))
-            logger.info("[SDNInference] ✅ Scaler tải từ: %s", self.scaler_path)
-        else:
-            logger.warning(
-                "[SDNInference] Scaler chưa tồn tại (%s). Tự fit từ CSV...",
-                self.scaler_path,
-            )
-            self._fit_and_save_scaler()
+            try:
+                self._scaler = joblib.load(str(self.scaler_path))
+                logger.info("[SDNInference] ✅ Scaler tải từ: %s", self.scaler_path)
+                return
+            except Exception as exc:
+                logger.warning(
+                    "[SDNInference] Lỗi tải %s (%s) — thử nạp fallback JSON/CSV...",
+                    self.scaler_path,
+                    exc,
+                )
+
+        params_json = self.scaler_path.with_name("scaler_params.json")
+        if params_json.exists():
+            try:
+                from sklearn.preprocessing import MinMaxScaler
+                params = json.loads(params_json.read_text(encoding="utf-8"))
+                scaler = MinMaxScaler(feature_range=tuple(params.get("feature_range", [0.0, 1.0])))
+                scaler.data_min_ = np.asarray(params["data_min"], dtype=np.float64)
+                scaler.data_max_ = np.asarray(params["data_max"], dtype=np.float64)
+                scaler.data_range_ = scaler.data_max_ - scaler.data_min_
+                scaler.scale_ = np.asarray(params["scale"], dtype=np.float64)
+                scaler.min_ = np.asarray(params["min"], dtype=np.float64)
+                scaler.n_features_in_ = int(params.get("n_features_in", len(scaler.data_min_)))
+                scaler.n_samples_seen_ = 1
+                self._scaler = scaler
+                logger.info("[SDNInference] ✅ Scaler khôi phục từ: %s", params_json)
+                return
+            except Exception as exc:
+                logger.warning("[SDNInference] Không nạp được %s (%s)", params_json, exc)
+
+        logger.warning("[SDNInference] Tự fit scaler từ CSV (%s)...", self.csv_path)
+        self._fit_and_save_scaler()
 
     def _fit_and_save_scaler(self) -> None:
         """Fit MinMaxScaler trên CSV gốc và lưu .joblib."""
