@@ -261,6 +261,7 @@ class SDWANController:
                 daemon=True,
             )
             self._api_thread.start()
+            self._wait_for_api_ready(timeout=10.0)
             logger.info(f'REST API started at http://0.0.0.0:{self.api_port} (flask={HAS_FLASK})')
 
         print(f'[SDWAN] Controller started')
@@ -269,6 +270,26 @@ class SDWANController:
         if self.ppo_enabled:
             print(f'[SDWAN] PPO Self-Healing: ENABLED (dry_run={self.ppo_dry_run}, interval={self.ppo_interval_sec}s)')
             print(f'[SDWAN] PPO Decisions Log: {self.ppo_log_path}')
+
+    def _wait_for_api_ready(self, timeout: float = 10.0) -> bool:
+        """Đợi REST API trên 127.0.0.1:{api_port}/api/health thực sự sẵn sàng nhận request."""
+        import urllib.request
+
+        url = f'http://127.0.0.1:{self.api_port}/api/health'
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if self._api_thread and not self._api_thread.is_alive():
+                logger.error(f'REST API thread exited early on port {self.api_port}')
+                return False
+            try:
+                with urllib.request.urlopen(url, timeout=1.0) as resp:
+                    if resp.status == 200:
+                        return True
+            except Exception:
+                pass
+            time.sleep(0.2)
+        logger.warning(f'REST API not ready after {timeout:.1f}s on port {self.api_port}')
+        return False
 
     def stop(self):
         """Dừng controller."""

@@ -324,7 +324,7 @@ class LiveTestRunner:
             time.sleep(1)
         raise RuntimeError("SDN Telemetry Exporters (:9302/:9303) not ready")
 
-    def _wait_for_api(self, timeout=30):
+    def _wait_for_api(self, timeout=45):
         """Wait for REST API to be ready"""
         import requests
         print_section("API Health Check", Icons.NETWORK)
@@ -337,7 +337,7 @@ class LiveTestRunner:
                     f"Check data/logs/topo_daemon.log"
                 )
             try:
-                r = requests.get("http://localhost:7070/api/health", timeout=2)
+                r = requests.get("http://127.0.0.1:7070/api/health", timeout=5)
                 if r.status_code == 200:
                     health = r.json()
                     print_ok(f"API healthy: {health.get('paths_up')} paths up, proactive={health.get('proactive_enabled')}")
